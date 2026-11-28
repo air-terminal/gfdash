@@ -1,9 +1,11 @@
 """
 先行予測レポート（forecast_1m / forecast_3m）。
 
-run_llm_analysis から切り出したもので、プロンプトの文面は切り出し前と同じ。
-版も据え置く（v0.2.0）。レビューの多段化(#14)で司令塔を作り直すにあたり、
+run_llm_analysis から切り出したもの。レビューの多段化(#14)で司令塔を作り直すにあたり、
 先行予測の挙動を変えないためにファイルだけ分けた。
+
+v0.3.0 からは、営業レビューと同じ共通の前置き（com_build_common_header）を使う。
+提案の禁止と、施設プロファイル（独自プロンプト）の置き場を揃えるため（github #36）。
 """
 
 from datetime import datetime
@@ -13,12 +15,17 @@ from django.db.models import Sum
 
 from ..models import Ta215Attnd, Ta220Memo, Tz301AttendanceForecast, Tz305MonthlyRemark
 from .com_remark import com_build_remark_section
-from .report_common import com_generate_single
+from .report_common import com_build_common_header, com_generate_single
 
 ENGINE_NAME = 'forecast'
 
 # v0.2.0: 運営者の所見の節を追加（切り出し前の run_llm_analysis と同じ）
-PROMPT_VERSION = 'v0.2.0'
+# v0.3.0: 共通の前置きを使い、業務改善の提案を営業レビューと同じく一切禁じた（#36）。
+#         決まった3つ以外の見出しを禁じた（提案の置き場として見出しを足していた）。
+#         予測の補正に使った所見の見立てに「予測値に反映済み」を添え、予測値に
+#         掛け直さないよう指示した（#35）
+# v0.3.1: 共通の前置きに「出力は日本語で書いてください」を足した（github #41）
+PROMPT_VERSION = 'v0.3.1'
 
 
 def com_build_context(pMode, pBaseMonth, pCustomText):
@@ -91,21 +98,27 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
     weather_instruction = """■ 4. 長期天候予測
 天候による特定のリスク（猛暑や寒冬など）については、3パターンのシミュレーション数値を比較し「もし気温が高く/低くなった場合」の客足への影響としてのみ言及してください。"""
 
-    base_prompt = f"""あなたはゴルフ練習場の優秀なデータアナリストです。
+    # 役割・施設プロファイル・共通ルール（提案の禁止を含む）は営業レビューと同じ前置きにする。
+    # 以前は「予測値が前年実績を下回る場合のみ簡潔に」提案を許していたが、営業レビューで
+    # 「想像の入口になる」と分かって禁じた条件付きの許可と同じもので、前年を上回る月にも
+    # 提案が出ていた（github #36）。独自プロンプト（custom_prompts/<mode>.txt）も
+    # 前置きの「この施設について」に入る
+    header = com_build_common_header(pCustomText)
+
+    base_prompt = f"""{header}
+
 以下の【提供データ】のみを使用して、{target_start.strftime('%Y/%m/%d')} ～ {target_end.strftime('%Y/%m/%d')} ({months_ahead}ヶ月間) の「先行予測レポート」を作成してください。
 
-【厳守するルール】
-1. ハルシネーションの禁止：提供された数値以外のデータを勝手に作り出さないでください。
-2. 出力形式：必ずMarkdown形式で出力し、見出し（###）や表（テーブル）を用いて整理してください。
-3. レポートは以下の見出しで構成してください。
+【このレポートのルール】
+1. 出力形式：必ずMarkdown形式で出力し、見出し（###）や表（テーブル）を用いて整理してください。
+2. レポートは次の3つの見出しで構成してください。この3つ以外の見出しを作らないでください。
    - 「予測と前年同期間の比較・トレンド分析」
    - 「カレンダー（曜日配列）の影響」
    - 「天候シミュレーションとリスク評価」
-4. 分析の優先順位（重要）：
+3. 分析の優先順位（重要）：
    - 「予測と前年同期間の比較・トレンド分析」のセクションでは、まず【メイン予測値（平年並み天候時）】と【前年同期間の実績】の比較を最優先に行い、増減を明確にしてください。
    - 次に、その予測の背景として【過去3ヶ月のトレンドデータ（今年と前年の比較）】を参照し、現在のシーズン動向が「前年を上回るプラス基調」なのか「前年を下回るマイナス基調」なのかを判断してコメントに含めてください。
    - ※過去3ヶ月のデータの中に「(※予測値)」と記載されている月がある場合、実行日時点で該当月が終了しておらず実績が未確定なため、着地見込みの数値を使用していることを意味します。レポート内でもその旨に触れつつトレンドを分析してください。
-5. 提案の制限：業務改善のアドバイスや提案は、予測値が前年実績を下回るなど、客足の悪化が懸念される場合のみ簡潔に行ってください。
 
 【提供データ】
 ■ 1. 予測値と前年実績（最重要比較データ）
@@ -131,10 +144,9 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
     remark_section, remark_snapshot = com_build_remark_section(
         remark_months, Tz305MonthlyRemark.REMARK_CLS_FORECAST)
 
-    custom = f"\n\n【追加の指示・条件】\n{pCustomText}" if pCustomText else ''
-
+    # 独自プロンプトは前置き（header）の「この施設について」に入れた。末尾にも足すと二重になる
     return {
-        'prompts': [{'name': 'main', 'text': base_prompt + remark_section + custom}],
+        'prompts': [{'name': 'main', 'text': base_prompt + remark_section}],
         'remark_snapshot': remark_snapshot,
     }
 

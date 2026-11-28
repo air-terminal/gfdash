@@ -778,6 +778,7 @@ def com_build_remark_section(pMonths, pRemarkCls):
     text_only = (pRemarkCls == Tz305MonthlyRemark.REMARK_CLS_REVIEW)
     blocks = []
     snapshot = []
+    any_reflected = False
 
     for remark in remarks:
         events = [] if text_only else [
@@ -791,7 +792,9 @@ def com_build_remark_section(pMonths, pRemarkCls):
         if text:
             lines.append(text)
         for event in events:
-            lines.append('- ' + sub_event_line(event))
+            reflected = sub_reflected_in_forecast(event)
+            any_reflected = any_reflected or reflected
+            lines.append('- ' + sub_event_line(event, reflected))
         blocks.append('\n'.join(lines))
 
         snapshot.append({
@@ -804,17 +807,40 @@ def com_build_remark_section(pMonths, pRemarkCls):
     if not blocks:
         return '', []
 
+    # 予測の補正に使った見立ては、予測値にすでに入っている。それを伝えないと、
+    # モデルによっては予測値にもう一度掛ける（github #35。7,102人 × 1.10 など）
+    reflected_note = (
+        '「予測値に反映済み」と書いた見立ては、予測値（メイン・高温時・低温時）に'
+        'すでに織り込まれています。見立て（%）を予測値に掛け直したり、上乗せした人数を'
+        '作ったりしないでください。'
+    ) if any_reflected else ''
+
     section = (
         '\n■ 運営者の所見（データには現れない出来事）\n'
         '以下は運営者が把握している出来事です。数値の背景として分析に反映してください。'
-        '記載の無いことを想像で補わないでください。\n'
+        '記載の無いことを想像で補わないでください。' + reflected_note + '\n'
         + '\n\n'.join(blocks) + '\n'
     )
     return section, snapshot
 
 
-def sub_event_line(pEvent):
-    """イベント1件を、AIが読む1行にする"""
+def sub_reflected_in_forecast(pEvent):
+    """
+    予測（Prophet）の補正に使われる出来事か。com_get_confirmed_forecast_events と同じ条件。
+
+    この関数に来るのは確定済みの予測所見のイベントだけ（レビュー所見は本文だけを渡す）。
+    確定した後に予測を実行し直していなければ、まだ予測値に入っていないが、
+    確定は予測に使う前提の操作なので、反映済みとして扱う
+    """
+    return bool(pEvent.get('use_for_forecast')) and pEvent.get('factor_mid') is not None
+
+
+def sub_event_line(pEvent, pReflected=False):
+    """
+    イベント1件を、AIが読む1行にする。
+
+    pReflected は、見立てが予測値に反映済みか（sub_reflected_in_forecast）
+    """
     period = pEvent.get('start_date') or ''
     if pEvent.get('end_date'):
         period += f"〜{pEvent['end_date']}"
@@ -827,6 +853,8 @@ def sub_event_line(pEvent):
     if mid is not None:
         pct = round((mid - 1.0) * 100)
         line += f'。来場者数への影響の見立て: {pct:+d}%'
+        if pReflected:
+            line += '（予測値に反映済み）'
 
     if pEvent.get('rationale'):
         line += f"。根拠: {pEvent['rationale']}"

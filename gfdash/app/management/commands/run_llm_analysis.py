@@ -11,7 +11,9 @@ from app.utils.com_ai_run import com_fail_ai_run
 from app.utils.com_ai_run import com_save_report_history
 from app.utils.com_ai_run import com_track_ai_run
 from app.utils.com_ai_run import com_update_ai_run
-from app.utils.com_llm import THINK_EFFORTS, com_finish_label, com_get_llm_client, com_think_effort
+from app.utils.com_llm import (
+    THINK_EFFORTS, LlmUnavailable, com_finish_label, com_get_llm_client, com_think_effort,
+)
 from app.utils.com_llm_preset import com_find_llm_preset_key
 from app.utils.report_common import com_load_custom_prompt
 from app.utils.report_engines import (
@@ -191,6 +193,16 @@ class Command(BaseCommand):
         # 対応しないエンジンでは何も起きない（クライアント側で no-op）
         # ---------------------------------------------------------
         client = com_get_llm_client()
+
+        # 推論サーバが応答するかを先に確かめる（github #46）。生成は長く待つ
+        # （OLLAMA_TIMEOUT）ので、サーバを起動し忘れていると何分も固まって見える。
+        # 多段のレビューは生成を4回投げるので、待たされる時間はその分増える
+        try:
+            client.ensure_alive()
+        except LlmUnavailable as e:
+            com_fail_ai_run(run)
+            self.stderr.write(self.style.ERROR(f"❌ {e}"))
+            return
 
         if is_stream:
             def sub_notify(pMessage):
@@ -372,6 +384,12 @@ class Command(BaseCommand):
                     note_parts.append(f"中間出力あり({len(result.stage_outputs)}段)")
                 if stats.get('think_fallback'):
                     note_parts.append('まとめは thinking なしで再実行')
+                if stats.get('summary_retry'):
+                    note_parts.append('まとめに問題があり thinking なしで再実行')
+                # 直らなかった問題（見出しの欠け・英語の本文）。保存はするが、
+                # 後で探せるようにメモに残す（github #40・#41）
+                for warning in stats.get('warnings') or []:
+                    note_parts.append(f'警告: {warning}')
                 if any(note_parts[1:]):
                     com_update_ai_run(run, note=' / '.join(p for p in note_parts if p))
 

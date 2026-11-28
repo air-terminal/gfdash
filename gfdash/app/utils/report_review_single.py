@@ -21,7 +21,8 @@ ENGINE_NAME = 'single'
 # v1.0.1: レポートの題名を「月次振り返りレポート」から「月次レビューレポート」へ。
 #         用語の統一（画面・docs も同時に変えた）。プロンプトに渡る文言が
 #         変わるので、公開済みの v1.0.0 と区別できるよう版を上げる
-PROMPT_VERSION = 'v1.0.1'
+# v1.0.2: 共通の前置きに「出力は日本語で書いてください」を足した（github #41）
+PROMPT_VERSION = 'v1.0.2'
 
 
 def com_build_context(pMode, pBaseMonth, pCustomText):

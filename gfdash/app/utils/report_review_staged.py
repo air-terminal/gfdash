@@ -33,7 +33,13 @@ ENGINE_NAME = 'staged'
 #         いないので、v1.0.0 として出るのは統一後の文面だけ
 # v1.1.0: 月の中の区切りを「1日から7日ごとの週」から旬（上旬・中旬・下旬）に
 #         変えた（github issue #31）。段1の材料・段1と段4の指示・見出しの下の表が変わる
-PROMPT_VERSION = 'v1.1.0'
+# v1.2.0: 検証（gfdash-llm-compare 2026-11）で見つかった誤りへの対処。
+#         段3: 所見に時期が無い出来事に、所見の見出しの年月を付けさせない（github #37）。
+#         段1・2の材料: 当月と前年の比較の向きをコードが先に付ける（#38）。
+#         段4: 見出しの指示を「- 「見出し」: …」の形にした（#39）。
+#         共通の前置きに日本語の指定（#41）。
+#         後処理（#39〜#41）は文面ではないが、同じ版で入れた
+PROMPT_VERSION = 'v1.2.0'
 
 # このエンジンの実行パラメータの既定。.env の明示指定と引数・画面の値が優先する
 # （report_engines.com_resolve_llm_params）。
@@ -201,6 +207,8 @@ def sub_prompt_factors(pHeader, pYm, pRemarkSection):
 {pRemarkSection}
 {STAGE_RULES}
 - 出来事ごとに1行。出来事の名前、日付（期間）、来場者数への影響の向き（増・減・読めない）を必ず残してください。
+- 日付（期間）は、所見に書かれていれば残してください。書かれていなければ「時期の記載なし」と書いてください。
+  所見の見出し（[YYYY年MM月の所見]）の年月を、出来事の日付にしないでください。
 - 所見に書かれた見立てや理由は、「運営者は…と見ている」の形でそのまま残してください。運営者の見立てを削らないでください。
 - 所見に書かれていないことを足さないでください。
 - 全体で最大8行。"""
@@ -232,12 +240,12 @@ def sub_prompt_summary(pHeader, pYm, pData, pTable):
 {TOKEN_FACTORS}
 
 【出力の形】
-1. 次の5つの見出し（###）で構成してください。見出しの文言はこのとおりにしてください。
-   - {HEADING_HEADLINE} … 冒頭に上の数値表を置き、続けて月全体の動きと客層（メンバー／ビジター）を文章で。旬（上旬・中旬・下旬）ごとの動きと、期間のまとまり（連休・特別営業・休日カレンダーの期間）もここに書く。前年比の違いが土日祝の日数の違いで説明できそうなときは、そう読めることに触れる。予測から大きくずれた旬が観察にあれば、どの日がずれを作り、その日に何があったかに触れる
-   - {HEADING_DAYTYPE} … 朝・昼・夜のどこが伸び、どこが落ちたか。日の区分（平日・土日・祝日・観察にあるその他の休日区分）の違い。旬や期間のまとまりの話はここに書かない
-   - {HEADING_WEATHER} … 雨（時間数・強さ・時間帯）の来場への効き方と、観察にある群（強風・猛暑日・冬日・雪のうち、観察に出ているものだけ）。**観察に出ていない群の名前を出さないでください**（例: 観察に猛暑日が無ければ猛暑日に触れない）。この見出しの【分析総括】は、前年同月や過去N年の平均と比べて天候面の支障が大きかった月か小さかった月かで締める。ただし群によって向きが違うときは「◯◯は平均より少なかったが、△△は多かった」と**群ごとに分けて**述べ、まとめて「多かった」「少なかった」と書かない。平均より多い群が1つでもあれば「支障は小さかった」と言い切らない。天候を来場者数の増減の理由に断定しない
-   - {HEADING_FACTORS} … 出来事ごとに、期間と来場への影響と運営者の見立て
-   - {HEADING_OVERALL} … 月全体を3〜4文で。上の4つの見出しの分析総括をつなげて、この月をどう読むか
+1. 次の5つの見出し（###）で構成してください。見出しの文言は「」の中のとおりにし、「」や記号は付けないでください（例: ### {HEADING_HEADLINE}）。
+   - 「{HEADING_HEADLINE}」: 冒頭に上の数値表を置き、続けて月全体の動きと客層（メンバー／ビジター）を文章で。旬（上旬・中旬・下旬）ごとの動きと、期間のまとまり（連休・特別営業・休日カレンダーの期間）もここに書く。前年比の違いが土日祝の日数の違いで説明できそうなときは、そう読めることに触れる。予測から大きくずれた旬が観察にあれば、どの日がずれを作り、その日に何があったかに触れる
+   - 「{HEADING_DAYTYPE}」: 朝・昼・夜のどこが伸び、どこが落ちたか。日の区分（平日・土日・祝日・観察にあるその他の休日区分）の違い。旬や期間のまとまりの話はここに書かない
+   - 「{HEADING_WEATHER}」: 雨（時間数・強さ・時間帯）の来場への効き方と、観察にある群（強風・猛暑日・冬日・雪のうち、観察に出ているものだけ）。**観察に出ていない群の名前を出さないでください**（例: 観察に猛暑日が無ければ猛暑日に触れない）。この見出しの【分析総括】は、前年同月や過去N年の平均と比べて天候面の支障が大きかった月か小さかった月かで締める。ただし群によって向きが違うときは「◯◯は平均より少なかったが、△△は多かった」と**群ごとに分けて**述べ、まとめて「多かった」「少なかった」と書かない。平均より多い群が1つでもあれば「支障は小さかった」と言い切らない。天候を来場者数の増減の理由に断定しない
+   - 「{HEADING_FACTORS}」: 出来事ごとに、期間と来場への影響と運営者の見立て
+   - 「{HEADING_OVERALL}」: 月全体を3〜4文で。上の4つの見出しの分析総括をつなげて、この月をどう読むか
 2. 最初の4つの見出しは、それぞれ2つの段落で書いてください。
    - 1つ目の段落: 観察を2〜3文に要約した文章（書き写さない）。「事実:」のようなラベルは付けず、文章から始めてください
    - 2つ目の段落: 1つ目の段落との間に空行を1行置き、「**【分析総括】**」で始めて、1つ目の段落をつなげて読める1〜2文。例: 「【分析総括】雨の日は前年より多かったが、雨の日の平均は雨でない日と差が小さく、天候の影響は限定的と読める」
@@ -316,6 +324,28 @@ def com_generate(pClient, pModel, pParams, pContext, pOnText, pOnThink):
             last_stats = dict(result.stats or {})
             last_stats['think_fallback'] = True
 
+        if name == STAGE_SUMMARY and body and not sub_truncated(result):
+            # 見出しが欠けた・本文が英語になったまとめは、思考なしで1回だけやり直す
+            # （#40・#41。思考の使い切りのやり直しと同じ形）。直らなければ警告を残して保存する
+            problems = sub_summary_problems(sub_normalize_headings(body))
+            if problems and not last_stats.get('think_fallback'):
+                sub_notify(pOnText, f"⚠️ まとめに問題があります（{' / '.join(problems)}）。"
+                                    "thinking を OFF にしてまとめをやり直します。")
+                retry = pClient.generate(
+                    text, pModel, pParams['num_ctx'], pParams['timeout'],
+                    False, pParams['stream'], pOnText, pOnThink,
+                )
+                retry_body = (retry.text or '').strip()
+                if retry_body and not sub_truncated(retry):
+                    result, body = retry, retry_body
+                    think_text = retry.think_text
+                    last_stats = dict(retry.stats or {})
+                    last_stats['summary_retry'] = True
+                    problems = sub_summary_problems(sub_normalize_headings(body))
+            if problems:
+                last_stats.setdefault('warnings', []).extend(problems)
+                sub_notify(pOnText, f"⚠️ まとめの問題が残ったまま保存します（{' / '.join(problems)}）。")
+
         if sub_truncated(result):
             # 途中で切れた本文は使わない。切れたまま保存すると、画面には成功と
             # 出るのに末尾の無いレポートが残る。司令塔が失敗にする
@@ -332,7 +362,7 @@ def com_generate(pClient, pModel, pParams, pContext, pOnText, pOnThink):
 
         if name == STAGE_SUMMARY:
             final_text = sub_separate_summary_para(sub_strip_fact_label(
-                sub_ensure_table(body, pContext.get('headline_table'))))
+                sub_ensure_table(sub_normalize_headings(body), pContext.get('headline_table'))))
             final_text = sub_insert_section_tables(final_text, pContext.get('section_tables') or [])
         else:
             outputs[name] = body
@@ -369,24 +399,96 @@ def sub_separate_summary_para(pText):
 
 def sub_ensure_table(pText, pTable):
     """
-    まとめに数値表が無ければ、最初の見出しの直後に差し込む。
+    数値表を、コードが持つ表で置く。
 
     「そのまま置け」と指示しても、要約の指示と競って表を落とすことがある
-    （8月分の生成で丸ごと消えた）。数値表はコードが持っているので、
-    LLM の出力に無ければコードで置く。あれば触らない。
+    （8月分の生成で丸ごと消えた）。中身を書き換えることもある（github #40。
+    「+2.0%」の符号が落ちた）。数値表はコードが持っているので、LLM の出力の表は
+    信用せず、最初の見出し（予測と実績・前年比較）の直後にある表をコードの表で
+    置き直す。表が無ければ差し込む。
     """
     if not pTable:
         return pText
-    header_row = pTable.splitlines()[0]
-    if header_row in pText:
-        return pText
 
     lines = pText.splitlines()
+    index = sub_find_heading(lines, HEADING_HEADLINE)
+    if index is None:
+        # 見出しが見つからないときは、最初の見出しの下に置く（以前の扱い）
+        index = next((i for i, line in enumerate(lines) if line.startswith('#')), None)
+        if index is None:
+            return pTable + '\n\n' + pText
+
+    start = index + 1
+    while start < len(lines) and not lines[start].strip():
+        start += 1
+    end = start
+    while end < len(lines) and lines[end].lstrip().startswith('|'):
+        end += 1
+
+    if end > start:
+        # 見出しの直後にある表（LLM が書いた数値表）を、コードの表と入れ替える
+        lines[start:end] = pTable.splitlines()
+    else:
+        lines[index + 1:index + 1] = ['', pTable, '']
+    return '\n'.join(lines)
+
+
+# まとめの見出し。順序はレポートの並び
+SUMMARY_HEADINGS = (HEADING_HEADLINE, HEADING_DAYTYPE, HEADING_WEATHER, HEADING_FACTORS, HEADING_OVERALL)
+
+# 見出しの行。# の数・括弧・太字・後ろの飾り（「…」や説明）を許す
+HEADING_LINE_RE = re.compile(r'^\s*#{1,6}\s*(?:\*\*)?[「『]?(.+?)\s*$')
+
+
+def sub_normalize_headings(pText):
+    """
+    決まった見出しの文言で始まる見出し行を「### <見出し>」に揃える（github #39）。
+
+    見出しの指示を「- 予測と実績・前年比較 … 冒頭に…」の形で示していたため、「…」まで
+    見出しとして写すモデルがあった。## で書くモデルもあった。表の差し込みは部分一致で
+    見出しを探すので動くが、読み手に見える見出しが崩れる。文言で始まる見出し行だけを
+    置き換え、ほかの行は触らない
+    """
+    lines = pText.splitlines()
     for i, line in enumerate(lines):
-        if line.startswith('#'):
-            lines[i + 1:i + 1] = ['', pTable, '']
-            return '\n'.join(lines)
-    return pTable + '\n\n' + pText
+        m = HEADING_LINE_RE.match(line)
+        if not m:
+            continue
+        rest = m.group(1)
+        for heading in SUMMARY_HEADINGS:
+            if rest.startswith(heading):
+                lines[i] = f'### {heading}'
+                break
+    return '\n'.join(lines)
+
+
+# 本文が日本語か。かな・漢字より英字が多ければ英語とみなす（表・見出しは数えない）
+KANA_KANJI_RE = re.compile(r'[\u3040-\u30ff\u4e00-\u9fff]')
+LATIN_RE = re.compile(r'[A-Za-z]')
+
+
+def sub_is_english(pText):
+    """
+    まとめの本文が英語か（github #41）。
+
+    見出しは指示どおり日本語のまま残り、本文だけが英語になるので、見出しと表の行を
+    除いた本文で数える
+    """
+    body = '\n'.join(line for line in pText.splitlines()
+                     if line.strip() and not line.lstrip().startswith(('#', '|')))
+    return len(LATIN_RE.findall(body)) > len(KANA_KANJI_RE.findall(body))
+
+
+def sub_summary_problems(pText):
+    """まとめの問題（欠けた見出し・英語の本文）を、ログとメモに出す文で返す。無ければ空"""
+    problems = []
+    lines = pText.splitlines()
+    missing = [h for h in SUMMARY_HEADINGS if sub_find_heading(lines, h) is None]
+    if missing:
+        problems.append('見出しが欠けている: ' + '・'.join(missing))
+    if sub_is_english(pText):
+        problems.append('本文が英語')
+    return problems
 
 
 def sub_insert_section_tables(pText, pTables):

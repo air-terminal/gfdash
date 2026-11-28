@@ -15,7 +15,7 @@ import re
 
 from django.conf import settings
 
-from .com_llm import com_get_llm_client
+from .com_llm import LlmUnavailable, com_get_llm_client
 from .com_remark import EVENT_TYPES, FACTOR_MAX, FACTOR_MIN
 
 # 解析プロンプトの版。文面の構成を変えたら上げること。
@@ -153,6 +153,8 @@ def com_summarize_memos(pTargetMonth, pMemoLines, pModel=None, pTimeout=None,
 
     prompt = com_build_summary_prompt(pTargetMonth, pMemoLines)
 
+    sub_ensure_alive(client, pOnProgress)
+
     if pOnProgress:
         pOnProgress('モデルを読み込んでいます（初回や大きなモデルでは時間がかかります）...')
 
@@ -191,6 +193,21 @@ class RemarkParseError(Exception):
     """解析結果を扱えないときに投げる。利用者へそのまま見せる文面にする"""
 
 
+def sub_ensure_alive(pClient, pOnProgress):
+    """
+    推論サーバが応答するかを、モデルの読み込みの前に確かめる（github #46）。
+
+    読み込み（最大600秒）と生成（OLLAMA_TIMEOUT）は長く待つので、サーバを起動し
+    忘れていると、そのまま何分も固まったように見える。数秒で分かるようにする
+    """
+    if pOnProgress:
+        pOnProgress('推論サーバに接続しています...')
+    try:
+        pClient.ensure_alive()
+    except LlmUnavailable as e:
+        raise RemarkParseError(str(e))
+
+
 def com_build_parse_prompt(pRemarkText, pTargetMonth):
     """所見を構造化させるプロンプトを組み立てる"""
     return PROMPT_TEMPLATE.format(
@@ -223,6 +240,8 @@ def com_parse_remark_with_ai(pRemarkText, pTargetMonth, pModel=None, pTimeout=No
     num_ctx = min(PARSE_NUM_CTX, getattr(settings, 'OLLAMA_NUM_CTX', PARSE_NUM_CTX))
 
     prompt = com_build_parse_prompt(pRemarkText, pTargetMonth)
+
+    sub_ensure_alive(client, pOnProgress)
 
     # 生成のAPIはモデルの読み込みが終わるまで何も返さない。先に読み込みだけを
     # 済ませ、その間も動いていることを伝える。読み込みは生成より時間がかかる

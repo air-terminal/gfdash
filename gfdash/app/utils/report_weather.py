@@ -563,8 +563,11 @@ def com_render_weather_block(pWeather, pPrevMonth):
             continue
         lines.append('')
         lines.append(f'● {name}（{definitions[key]}）')
-        for year_label, year in (('当月', cur), (pym, prev)):
-            lines.append(f"{year_label} {sub_impact_text(year['groups'][key])}")
+        # 当月と前年の行に、どちらの年の値かと、差（%）を付けなかった理由を書く。
+        # 「当月 2日 / 前年 11日 平均 +8%」の +8% を当月の値として書くモデルがあった（github #38）
+        lines.append(f"当月 {sub_impact_text(cur['groups'][key])}{sub_no_pct_note(cur['groups'][key])}")
+        lines.append(f"前年（{pym}） {sub_impact_text(prev['groups'][key])}{sub_no_pct_note(prev['groups'][key])}"
+                     + ('（この差は前年の値で、当月の値ではない）' if prev['groups'][key]['pct'] is not None else ''))
         notes = cur['groups'][key]['list']
         lines.append(f"（参考）当月の{name}: {', '.join(notes) if notes else 'なし'}")
 
@@ -582,10 +585,38 @@ def com_render_weather_block(pWeather, pPrevMonth):
                      f" → 前年 {sub_fmt(p.get('avg_max'), '℃')} / 雨 {sub_fmt(p.get('rain_days'))}日 / {sub_fmt(p.get('total'))}")
 
     lines.append('')
-    lines.append('■ 月の要約（暦日ベース。' + sub_summary_columns_text(pWeather, pym) + '）')
-    for label, values in sub_summary_rows(pWeather):
-        lines.append(f'{label} ' + ' / '.join(values))
+    lines.append('■ 月の要約（暦日ベース。' + sub_summary_columns_text(pWeather, pym) + '。'
+                 f'日数には、前年と比べた向きを付けている（差が {SAME_DAYS_MAX}日以内は「ほぼ同じ」））')
+    for (label, values), key in zip(sub_summary_rows(pWeather), sub_summary_keys(pWeather)):
+        line = f'{label} ' + ' / '.join(values)
+        # 日数の多い・少ないはコードが判定して添える。2日以内を「ほぼ同じ」とする規則は
+        # 段2の指示にしか無く、まとめの段では「多かった」「少なかった」と書いていた（github #38）
+        if key.endswith('_days'):
+            c, p = pWeather['cur']['summary'][key], pWeather['prev']['summary'][key]
+            line += f'（{sub_days_direction(c, p)}）'
+        lines.append(line)
     return '\n'.join(lines)
+
+
+# 日数の差がこの日数以内なら「ほぼ同じ」。段2の指示（2日以内はほぼ同じ）と揃える
+SAME_DAYS_MAX = 2
+
+
+def sub_days_direction(pCur, pPrev):
+    """日数を前年と比べた向き。差が SAME_DAYS_MAX 日以内は「ほぼ同じ」"""
+    if pCur is None or pPrev is None:
+        return '前年と比べられない'
+    diff = pCur - pPrev
+    if abs(diff) <= SAME_DAYS_MAX:
+        return '前年とほぼ同じ'
+    return '前年より多い' if diff > 0 else '前年より少ない'
+
+
+def sub_no_pct_note(pImpact):
+    """該当日があるのに差（%）を付けていない理由。0日なら何も付けない"""
+    if pImpact['n'] and pImpact['pct'] is None:
+        return '（該当が少なく差は出していない）'
+    return ''
 
 
 def sub_baseline_years(pWeather):
@@ -626,6 +657,23 @@ def sub_summary_rows(pWeather):
                 values.append(f"{b['value']}{unit}" + (f"（{b['years']}年）" if b['years'] != years else ''))
         rows.append((label, values))
     return rows
+
+
+def sub_summary_keys(pWeather):
+    """sub_summary_rows と同じ順・同じ絞り込みで、項目の鍵（rain_days など）を返す"""
+    c, p = pWeather['cur']['summary'], pWeather['prev']['summary']
+    shown = pWeather['shown']
+    keys = []
+    for key, _label, _unit, _needs_hourly in SUMMARY_ITEMS:
+        group = key.replace('_days', '')
+        if key == 'avg_min' and not shown['cold']:
+            continue
+        if group in shown and not shown[group]:
+            continue
+        if key == 'strong_days' and not (c[key] or p[key]):
+            continue
+        keys.append(key)
+    return keys
 
 
 def com_render_weather_table(pWeather, pPrevMonth):

@@ -566,12 +566,16 @@ def com_render_attendance_block(pData):
              f'当月の実績 / 1日平均 / 平日平均（祝日を除く） / 土日祝平均 / 予測 / 予測比 / {pym} / 前年比。'
              f'土日祝の日数は旬によって両年で違う。平日・土日祝の平均は休業日を除く）']
     for w in pData['dekads']:
+        # 土日祝の日数は、当月と前年を並べて差と向きを付ける。離れた位置に書くと、
+        # 多い・少ないを逆に読むモデルがあった（github #38。06 の上旬 2日・前年 3日を
+        # 4件中4件で取り違えた）
         lines.append(
-            f"{w['name']} ({w['start']:%m/%d}〜{w['end']:%m/%d}、{w['days']}日・土日祝 {w['cur_off']}日) "
+            f"{w['name']} ({w['start']:%m/%d}〜{w['end']:%m/%d}、{w['days']}日・"
+            f"土日祝 {w['cur_off']}日（前年 {w['prev_off']}日、{sub_count_diff(w['cur_off'], w['prev_off'])}）) "
             f"実績 {sub_fmt(w['cur'])} / 1日平均 {sub_fmt(w['cur_avg'])}"
             f" / 平日平均 {sub_fmt(w['cur_weekday_avg'])} / 土日祝平均 {sub_fmt(w['cur_off_avg'])}"
             f" / 予測 {sub_fmt(w['forecast'])} / {sub_fmt_pct(w['forecast_pct'])}"
-            f" / 前年 {sub_fmt(w['prev'])}（土日祝 {w['prev_off']}日） / {sub_fmt_pct(w['pct'])}")
+            f" / 前年 {sub_fmt(w['prev'])} / {sub_fmt_pct(w['pct'])}")
 
     lines.append('')
     lines.append(f'■ 日の区分ごとの1日平均と時間帯の内訳（当月 / {pym} / 前年比。休業日は除く）')
@@ -634,6 +638,16 @@ def sub_daytype_rows(pData):
     avg = pData['daytype_avg']
     return [(key, label) for key, label in pData['daytype_keys']
             if avg['cur'][key]['days'] or avg['prev'][key]['days']]
+
+
+def sub_count_diff(pCur, pPrev):
+    """日数の差と向き（「同じ」「1日多い」「2日少ない」）。当月から見た向き"""
+    if pCur is None or pPrev is None:
+        return '比較なし'
+    diff = pCur - pPrev
+    if diff == 0:
+        return '同じ'
+    return f"{abs(diff)}日{'多い' if diff > 0 else '少ない'}"
 
 
 def sub_render_daytype_lines(pLabel, pAvg, pKey):

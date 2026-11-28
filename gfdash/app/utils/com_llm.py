@@ -26,6 +26,19 @@ from django.conf import settings
 PROVIDER_OLLAMA = 'ollama'
 PROVIDER_OPENAI = 'openai'
 
+# 推論サーバにつながるまでの待ち時間（秒）。生成の待ち時間（OLLAMA_TIMEOUT）とは分ける。
+# 生成は読み込みを含めて数分かかるので長く待つが、つながること自体は一瞬で済む。
+# 1つの時間で両方を待つと、接続先の指定を誤っただけで生成と同じ長さ待たされる（github #46）
+CONNECT_TIMEOUT = 5
+
+# 生成の前の応答の確認（ensure_alive）で、応答を待つ時間（秒）。
+# モデル一覧を返すだけの問い合わせで、動いているサーバなら1秒もかからない
+ALIVE_TIMEOUT = 10
+
+
+class LlmUnavailable(Exception):
+    """推論サーバが応答しない。利用者へそのまま見せる文面にする"""
+
 # thinking の強さ。弱い順に並べる。空文字は「強さを指定しない」。
 # Ollama は think に、OpenAI互換は reasoning_effort に同じ語を送る。
 # 強さを持たない銘柄では無視される（Ollama はエラーにしない）
@@ -200,6 +213,46 @@ class LlmClientBase:
         """利用可能なモデル名の一覧。取得できなければ空リスト"""
         raise NotImplementedError
 
+    def sub_headers(self):
+        """問い合わせに付けるヘッダ。認証の無いエンジンでは空"""
+        return {}
+
+    def sub_alive_url(self):
+        """応答の確認に使う URL（モデル一覧）"""
+        raise NotImplementedError
+
+    def ensure_alive(self):
+        """
+        生成の前に、推論サーバが応答するかを短い時間で確かめる。応答しなければ LlmUnavailable。
+
+        生成は応答を長く待つ（既定300秒）ので、推論サーバを起動し忘れていると、
+        その間ずっと固まったように見える（github #46）。特に「接続は受け付けるが
+        応答しない」状態（サーバの窓口だけが起動していてモデルが無い、など）は、
+        接続の待ち時間を分けても防げない。モデル一覧という軽い問い合わせで先に確かめる
+        """
+        where = self.endpoint() or self.name
+        hint = '起動しているか、モデルの読み込みが終わっているかを確かめてください。'
+        try:
+            res = requests.get(self.sub_alive_url(), headers=self.sub_headers(),
+                               timeout=(CONNECT_TIMEOUT, ALIVE_TIMEOUT))
+        except requests.exceptions.ConnectTimeout:
+            raise LlmUnavailable(f'推論サーバ（{where}）に接続できません（{CONNECT_TIMEOUT}秒）。{hint}')
+        except requests.exceptions.ReadTimeout:
+            raise LlmUnavailable(
+                f'推論サーバ（{where}）に接続できましたが、{ALIVE_TIMEOUT}秒待っても応答がありません。{hint}')
+        except requests.exceptions.RequestException as e:
+            raise LlmUnavailable(
+                f'推論サーバ（{where}）に接続できません（{e.__class__.__name__}）。{hint}')
+
+        if res.status_code in (401, 403):
+            raise LlmUnavailable(
+                f'推論サーバ（{where}）に断られました（HTTP {res.status_code}）。'
+                'API キーや、接続を許可する設定を確かめてください。')
+        if res.status_code >= 400:
+            detail = (res.text or '')[:120].replace('\n', ' ')
+            raise LlmUnavailable(
+                f'推論サーバ（{where}）がエラーを返しました（HTTP {res.status_code} {detail}）。{hint}')
+
     def model_digest(self, pModel):
         """
         モデルの中身を特定する短い識別子。取得できないエンジンでは None。
@@ -332,6 +385,15 @@ class LlmClientBase:
             'effort_aliases': {},
             'probe_note': '',
         }
+        # 測定は強さの数だけ生成を投げる。サーバが応答しないと、その数だけ
+        # 時間切れを待つことになるので、先に確かめる（github #46）
+        try:
+            self.ensure_alive()
+        except LlmUnavailable as e:
+            out['probed'] = False
+            out['probe_note'] = str(e)
+            sub_log(f'{e}\n')
+            return out
         available = self.sub_think_available(pModel)
         if available is None:
             # 確認できなかった。非対応と決めつけると、打ち間違いが「この銘柄は
@@ -479,6 +541,9 @@ class OllamaClient(LlmClientBase):
     def endpoint(self):
         return self.api_url
 
+    def sub_alive_url(self):
+        return self.sub_url('/api/tags')
+
     def list_models(self):
         try:
             res = requests.get(self.sub_url('/api/tags'), timeout=5)
@@ -535,7 +600,7 @@ class OllamaClient(LlmClientBase):
             res = requests.post(
                 self.api_url,
                 json={'model': pModel, 'prompt': '', 'stream': False},
-                timeout=pTimeout,
+                timeout=(CONNECT_TIMEOUT, pTimeout),
             )
             res.raise_for_status()
         except Exception:
@@ -588,7 +653,8 @@ class OllamaClient(LlmClientBase):
             payload['think'] = (effort or True) if on else False
 
         started = time.time()
-        res = requests.post(self.api_url, json=payload, timeout=pTimeout, stream=pStream)
+        res = requests.post(self.api_url, json=payload, timeout=(CONNECT_TIMEOUT, pTimeout),
+                            stream=pStream)
         res.raise_for_status()
 
         text = ''
@@ -709,14 +775,14 @@ class OpenAiClient(LlmClientBase):
         """
         url = f'{self.base_url}/chat/completions'
         res = requests.post(url, json=pPayload, headers=self.sub_headers(),
-                            timeout=pTimeout, stream=pStream)
+                            timeout=(CONNECT_TIMEOUT, pTimeout), stream=pStream)
 
         if res.status_code == 400 and pPayload.get('reasoning_effort') == self.EFFORT_NONE:
             retry = dict(pPayload)
             retry.pop('reasoning_effort')
             res.close()
             res = requests.post(url, json=retry, headers=self.sub_headers(),
-                                timeout=pTimeout, stream=pStream)
+                                timeout=(CONNECT_TIMEOUT, pTimeout), stream=pStream)
         return res
 
     def __init__(self):
@@ -738,6 +804,9 @@ class OpenAiClient(LlmClientBase):
 
     def endpoint(self):
         return self.base_url
+
+    def sub_alive_url(self):
+        return f'{self.base_url}/models'
 
     def sub_headers(self):
         headers = {'Content-Type': 'application/json'}
