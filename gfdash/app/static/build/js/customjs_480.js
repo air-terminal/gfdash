@@ -722,7 +722,7 @@ function sub480_render(pRes) {
     }
     $('#remark_meta').text(meta.join(' / '));
 
-    sub480_renderEvents(pRes.events || [], pRes.grounding || []);
+    sub480_renderEvents(pRes.events || [], pRes.grounding || [], null, pRes.asks || []);
     sub480_syncButtons();
 }
 
@@ -828,7 +828,7 @@ function btnRemarkAddEvent() {
     sub480_groundingLater();
 }
 
-function sub480_renderEvents(pEvents, pGrounding, pOpenStates) {
+function sub480_renderEvents(pEvents, pGrounding, pOpenStates, pAsks) {
     var html = '';
 
     for (var i = 0; i < pEvents.length; i++) {
@@ -920,7 +920,8 @@ function sub480_renderEvents(pEvents, pGrounding, pOpenStates) {
         });
     }
 
-    sub480_applyGrounding(pGrounding);
+    sub480_applyGrounding(pGrounding, pAsks);
+    sub480_bindAsk($list);
 
     $('#remark_events_wrap').toggle(pEvents.length > 0);
     $('.gf_ev_toggle_all').toggle(pEvents.length > 0);
@@ -939,16 +940,66 @@ function sub480_renderEvents(pEvents, pGrounding, pOpenStates) {
 
 var gGroundingTimer = null;
 
-function sub480_applyGrounding(pGrounding) {
+function sub480_applyGrounding(pGrounding, pAsks) {
     var map = {};
     if (pGrounding) {
         for (var g = 0; g < pGrounding.length; g++) {
             map[pGrounding[g].index] = pGrounding[g];
         }
     }
+    var asks = {};
+    for (var a = 0; a < (pAsks || []).length; a++) { asks[pAsks[a]] = true; }
 
     $('#remark_events_list .gf_ev_card').each(function(i) {
         sub480_setCardWarnings($(this), map[i]);
+        // 聞き返しは、問い合わせの結果が来たときだけ出し入れする（pAsks が null なら触らない）
+        if (pAsks) { sub480_setCardAsk($(this), !!asks[i]); }
+    });
+}
+
+/* ------------------------------------------------------------------
+   数量の書かれていない所見の聞き返し（github #45）
+
+   所見に数量が無く係数を置かなかったイベントに、「予測に効かせますか、
+   効かせるならどれくらいですか」と聞く。答えは「影響の見立て」で選び、
+   根拠に「運営者の見立て:」として残す。確定は止めない（未回答なら記録として使う）
+   ------------------------------------------------------------------ */
+
+var RMK_ASK_TEMPLATE = '運営者の見立て: （例: 1割増。期間中の来場がどれくらい増減しそうか）\n理由: ';
+
+function sub480_setCardAsk($pCard, pAsk) {
+    var $box = $pCard.find('.gf_ev_ask');
+    var wasAsk = $box.is(':visible') || $pCard.data('asked');
+    if (pAsk) {
+        $box.html('<div><i class="fa fa-question-circle"></i> 所見に数量が書かれていないため、係数を置いていません。'
+                + '<b>予測に効かせますか？</b> 効かせるなら、どれくらい増減しそうですか（例: 1割増）。</div>'
+                + '<div class="gf_ev_ask_btns">'
+                + '<button type="button" class="btn btn-default btn-xs rmk_ask_no">効かせない（記録のみ）</button>'
+                + '<button type="button" class="btn btn-primary btn-xs rmk_ask_yes">効かせる（見立てを入力）</button>'
+                + '</div>').show();
+        // 聞き返しが新しく付いたカードは開く。畳んだままだと見落とす
+        if (!wasAsk) { sub480_setCardOpen($pCard, true); }
+        $pCard.data('asked', true);
+    } else {
+        $box.empty().hide();
+        $pCard.data('asked', false);
+    }
+}
+
+function sub480_bindAsk($pList) {
+    $pList.off('click', '.rmk_ask_no').on('click', '.rmk_ask_no', function() {
+        var $card = $(this).closest('.gf_ev_card');
+        // 記録のみにする。種別の変更は指摘の洗い直しも起こす
+        $card.find('.rmk_type').val('note').trigger('change');
+        sub480_setCardAsk($card, false);
+    });
+    $pList.off('click', '.rmk_ask_yes').on('click', '.rmk_ask_yes', function() {
+        var $card = $(this).closest('.gf_ev_card');
+        sub480_setCardOpen($card, true);
+        // 係数の無いイベントは「予測」が外れている（正規化で外す）。効かせるなら付ける
+        $card.find('.rmk_fc').prop('checked', true);
+        $card.find('.rmk_level').focus();
+        sub480_openRationale($card.find('.rmk_rationale_btn')[0], RMK_ASK_TEMPLATE);
     });
 }
 
@@ -1029,7 +1080,7 @@ function sub480_groundingCheck() {
         }
     }).done(function(res) {
         // 失敗しても画面は止めない。指摘は確定時にもう一度出る
-        if (res.remark_success) { sub480_applyGrounding(res.grounding); }
+        if (res.remark_success) { sub480_applyGrounding(res.grounding, res.asks); }
     });
 }
 
@@ -1064,6 +1115,8 @@ function sub480_eventCard(pEvent, pNo) {
     // 本文から導けない値の指摘。AIの出力を鵜呑みにしないよう、カードの
     // 先頭に出す。確定は止めない（推定であって証明ではない）
     html += '<div class="gf_ev_warns" style="display:none;"></div>';
+    // 数量が無く係数の無いイベントへの聞き返し（github #45）
+    html += '<div class="gf_ev_ask" style="display:none;"></div>';
 
     html += '<div class="gf_ev_body">';
 
@@ -1196,7 +1249,7 @@ function sub480_removeCard(pButton) {
    見直すための文章で、短く切り詰められると役に立たない。
    ------------------------------------------------------------------ */
 
-function sub480_openRationale(pButton) {
+function sub480_openRationale(pButton, pTemplate) {
     // 親は根拠の欄(.gf_ev_field)。表の時代は td だったが、カードに変えたとき
     // ここだけ残り、何にも当たらないまま黙って書き込みが消えていた(gitea #54)
     var $cell = $(pButton).closest('.gf_ev_field');
@@ -1225,7 +1278,12 @@ function sub480_openRationale(pButton) {
         didOpen: function() {
             // value 属性に入れるとHTMLとして解釈される余地が残る。
             // 要素へ値として設定する
-            $(Swal.getPopup()).find('#dlg_rationale').val($input.val()).focus();
+            // 聞き返しから開いたときは、見立てのひな形を足す（github #45）。既に書いてあれば足さない
+            var value = $input.val();
+            if (pTemplate && value.indexOf('運営者の見立て') < 0) {
+                value = (value ? value + '\n' : '') + pTemplate;
+            }
+            $(Swal.getPopup()).find('#dlg_rationale').val(value).focus();
         },
         preConfirm: function() {
             return $(Swal.getPopup()).find('#dlg_rationale').val();

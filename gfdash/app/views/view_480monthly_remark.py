@@ -14,7 +14,8 @@ from ..utils.com_demo_replay import com_demo_replay_enabled, com_load_replay, co
 from ..utils.com_llm import com_finish_label, com_get_llm_client
 from ..utils.com_remark import (
     CONFIDENCE_LEVELS, CONFIDENCE_NAMES, EVENT_TYPE_NAMES,
-    com_check_against_confirmed, com_check_events,
+    com_answer_indexes, com_check_against_confirmed, com_check_closures, com_check_events,
+    com_check_weather_ack,
     com_check_grounding, com_check_month_span, com_discard_draft, com_dump_events,
     com_get_draft, com_get_factor_presets, com_get_month_memos, com_get_remark,
     com_is_legacy_draft, com_load_events, com_normalize_events, com_save_draft,
@@ -175,7 +176,7 @@ def sub480_check(pTargetMonth, pRemarkCls, pDic):
     """
     remark = com_get_remark(pTargetMonth, pRemarkCls)
     if remark is None:
-        return {'remark_success': True, 'grounding': []}
+        return {'remark_success': True, 'grounding': [], 'asks': []}
 
     try:
         raw_events = json.loads(pDic.get('events') or '[]')
@@ -189,6 +190,7 @@ def sub480_check(pTargetMonth, pRemarkCls, pDic):
     # 指摘が別のカードに付く。編集の途中は揃っていない行があって当たり前なので、
     # 落ちた行は飛ばし、位置だけを保つ。
     grounding = []
+    asks = []
     for index, raw in enumerate(raw_events):
         events, errors = com_normalize_events([raw])
         if errors or not events:
@@ -197,8 +199,11 @@ def sub480_check(pTargetMonth, pRemarkCls, pDic):
         for finding in com_check_grounding(remark.remark_text, events):
             grounding.append({'index': index, 'messages': finding['messages'],
                               'ack': finding['ack']})
+        # 数量の無いイベントへの聞き返し（github #45）
+        if com_answer_indexes(remark.remark_text, events):
+            asks.append(index)
 
-    return {'remark_success': True, 'grounding': grounding}
+    return {'remark_success': True, 'grounding': grounding, 'asks': asks}
 
 
 def sub480_save_events(request, pTargetMonth, pRemarkCls, pDic):
@@ -227,6 +232,8 @@ def sub480_save_events(request, pTargetMonth, pRemarkCls, pDic):
     if is_confirm:
         # 確定は補正を有効にする操作なので、ここだけ追加の確認を通す。
         check_errors, warnings = com_check_events(events)
+        # 天候の係数は、承知済みにしないと確定できない（github #44）
+        check_errors = check_errors + com_check_weather_ack(events)
         if check_errors:
             return {'remark_success': False,
                     'err_message': '確定できません。', 'parse_errors': check_errors}
@@ -244,6 +251,9 @@ def sub480_save_events(request, pTargetMonth, pRemarkCls, pDic):
         warnings.extend(com_check_month_span(events, pTargetMonth))
         warnings.extend(com_check_against_confirmed(
             events, pTargetMonth, pRemarkCls))
+        # 休業・営業時間の変更は計画休業の印で表すものがあり、印と係数を重ねると
+        # 二重に効く（github #42）
+        warnings.extend(com_check_closures(events, remark.remark_text))
 
         # 本文から導けない値は、確定の直前にもう一度見せる。止めはしない。
         # 推定であって証明ではなく、正しい入力を弾く可能性があるため
@@ -411,6 +421,16 @@ def sub480_parse_stream(request, pTargetMonth, pRemarkCls, pDic):
                 name = events[finding['index']].get('name') or '(名称なし)'
                 for message in finding['messages']:
                     q.put(f'  [要確認] {name}: {message}\n')
+
+            # 休業・営業時間の変更の表し方（印か係数か）と、二重掛け（github #42）
+            for message in com_check_closures(events, remark_text):
+                q.put(f'  [要確認] {message}\n')
+
+            # 数量が無く係数を置かなかったイベント（github #45）。画面で聞き返す
+            asks = com_answer_indexes(remark_text, events)
+            if asks:
+                q.put(f'  [聞き返し] {len(asks)}件は所見に数量が無いため、係数を置いていません。'
+                      '予測に効かせるかを、補正の欄で選んでください。\n')
 
             sub480_store_parsed(pTargetMonth, pRemarkCls, events, info, username)
 
@@ -581,6 +601,7 @@ def sub480_view(pRemark):
             'exists': False,
             'remark_text': '',
             'grounding': [],
+            'asks': [],
             'parse_status': Tz305MonthlyRemark.PARSE_STATUS_NONE,
             'view_state': 'none',
             'has_draft': False,
@@ -626,6 +647,8 @@ def sub480_view(pRemark):
         # 本文から導けない値の指摘。保存せず毎回計算する。本文を直せば
         # 結果が変わるものを保存すると、古い指摘が残る
         'grounding': com_check_grounding(pRemark.remark_text, events),
+        # 数量が無く係数の無いイベント。画面で「予測に効かせますか」と聞き返す（github #45）
+        'asks': com_answer_indexes(pRemark.remark_text, events),
         'parse_status': pRemark.parse_status,
         'view_state': view_state,
         'has_draft': has_draft,

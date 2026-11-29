@@ -16,13 +16,20 @@ import re
 from django.conf import settings
 
 from .com_llm import LlmUnavailable, com_get_llm_client
-from .com_remark import EVENT_TYPES, FACTOR_MAX, FACTOR_MIN
+from .com_remark import (
+    EVENT_TYPE_NOTE, EVENT_TYPES, FACTOR_MAX, FACTOR_MIN, com_closure_kind, com_event_has_quantity,
+)
 
 # 解析プロンプトの版。文面の構成を変えたら上げること。
 #
 # v0.2.0: 終了日の推測を禁じた。v0.1.0 は period に終了日を必須としており、
 #         終わりが書かれていない所見に対して開始日を複写する挙動を誘発した。
-PARSE_PROMPT_VERSION = "v0.2.0"
+# v0.3.0: 休業・営業時間の変更の扱いを決めた（github #42）。終日休業に係数 0.0 を出して
+#         範囲外で解析が失敗した。時間帯の区切りに合う変更は計画休業の印と二重に効いた
+# v0.4.0: 天候の見込みと、時間帯に限った影響は、数量があっても記録のみにした（github #44）。
+#         「猛暑日が多くなる予報。昼の来場は2割ほど減りそう」に、ほぼすべてのモデルが
+#         1日全体の係数 0.8 を置いた。気温は予測モデルの回帰変数で、係数は1日全体に掛かる
+PARSE_PROMPT_VERSION = "v0.4.0"
 
 # 解析に使うコンテキスト長の上限。
 #
@@ -76,7 +83,20 @@ PROMPT_TEMPLATE = """あなたはゴルフ練習場の運営データを扱う�
    終わりが書かれていなければ end_date は null のままにします。
 7. 予測に関係しない出来事（設備の更新など）も、レポートの材料になるので
    note として残してください。
-8. 所見が空、または変換できる内容が無い場合は {{"events": []}} と出力してください。
+8. 休業・営業時間の変更は、変わり方で扱いを分けてください。
+   - 終日休業: type を note にし、係数は3つとも null にします。**係数 0.0 は出さないでください。**
+     休業は休業・祝日カレンダーの印で予測に反映します。
+   - 朝・昼・夜の区切り（12時・17時）や、営業の始まり・終わり（8時・23時）で変わる変更
+     （「17時より営業開始」「17時で閉店」など）: type を note にし、係数は null にします。
+     rationale に「休業・祝日カレンダーに計画休業の印を付ける」と書いてください。
+   - 区切りの途中で変わる変更（「15時より営業開始」「14時で閉店」など）: 所見に数量があれば、
+     その日の来場者数への影響を係数にしてください。数量が無ければ note にします。
+9. 天候の見込み（猛暑・冷夏・暖冬・長雨・台風などの予報や見通し）は、所見に数量があっても
+   type を note にし、係数は3つとも null にしてください。気温の影響は予測モデルが扱っています。
+10. 影響が時間帯に限られる出来事（「昼の来場が減る」「夜だけ混む」など）は、係数が1日全体に
+   掛かるため表せません。所見に数量があっても type を note にし、係数は null にしてください。
+   ただし営業時間の変更で、その日の来場者数全体への影響が書かれている場合（「当日は4割減」など）は 8. に従います。
+11. 所見が空、または変換できる内容が無い場合は {{"events": []}} と出力してください。
 
 JSONのみを出力してください。"""
 
@@ -265,7 +285,8 @@ def com_parse_remark_with_ai(pRemarkText, pTargetMonth, pModel=None, pTimeout=No
     except Exception as e:
         raise RemarkParseError(f'{client.name} の呼び出しに失敗しました: {e}')
 
-    raw_events = sub_extract_events(result.text)
+    raw_events = sub_drop_guessed_factors(
+        sub_closure_factor_to_note(sub_extract_events(result.text), pRemarkText), pRemarkText)
 
     info = {
         'model': model,
@@ -275,6 +296,53 @@ def com_parse_remark_with_ai(pRemarkText, pTargetMonth, pModel=None, pTimeout=No
     }
 
     return raw_events, info
+
+
+# 推測の係数を外したときに根拠へ添える文。画面の聞き返しと対で読まれる
+GUESSED_FACTOR_NOTE = '所見に数量が無いため、AI の係数は外した（予測に効かせる場合は画面で見立てを選ぶ）'
+
+
+def sub_drop_guessed_factors(pRawEvents, pRemarkText):
+    """
+    所見に数量が無いのに AI が置いた係数を外す（github #45）。
+
+    プロンプトで「数量が無ければ係数を置かない」と指示しても、置くモデルがある
+    （qwen3.6-27b はデモの所見9件すべてに置いた）。推測の係数は運営者が考える機会を
+    奪うので外し、画面で聞き返す。休業（#42 で記録のみ）はここに来る前に直してある
+    """
+    out = []
+    for raw in pRawEvents or []:
+        if (isinstance(raw, dict)
+                and any(isinstance(raw.get(k), (int, float)) for k in ('factor_low', 'factor_mid', 'factor_high'))
+                and not com_closure_kind(raw, pRemarkText)
+                and not com_event_has_quantity(raw, pRemarkText)):
+            raw = dict(raw)
+            raw.update({'factor_low': None, 'factor_mid': None, 'factor_high': None})
+            raw['rationale'] = ' / '.join(p for p in (raw.get('rationale'), GUESSED_FACTOR_NOTE) if p)
+        out.append(raw)
+    return out
+
+
+def sub_closure_factor_to_note(pRawEvents, pRemarkText=''):
+    """
+    休業に範囲外の係数（0.0 など）を付けたイベントを、記録のみに直す（github #42）。
+
+    プロンプトで禁じても、終日休業を「来場0」と読んで係数 0.0 を出すモデルがある。
+    係数の範囲（FACTOR_MIN〜）の外なので、そのままだと検証で除外され、出来事そのものが
+    消える。休業は計画休業の印で予測に反映するので、係数を外して記録として残す
+    """
+    out = []
+    for raw in pRawEvents or []:
+        if isinstance(raw, dict) and com_closure_kind(raw, pRemarkText):
+            factors = [raw.get(k) for k in ('factor_low', 'factor_mid', 'factor_high')]
+            if any(isinstance(f, (int, float)) and f < FACTOR_MIN for f in factors):
+                raw = dict(raw)
+                raw.update({'type': EVENT_TYPE_NOTE, 'factor_low': None, 'factor_mid': None,
+                            'factor_high': None})
+                note = '休業は係数ではなく、休業・祝日カレンダーの計画休業の印で予測に反映する'
+                raw['rationale'] = ' / '.join(p for p in (raw.get('rationale'), note) if p)
+        out.append(raw)
+    return out
 
 
 def sub_extract_events(pText):

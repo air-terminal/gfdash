@@ -656,6 +656,196 @@ def com_check_against_confirmed(pEvents, pTargetMonth, pRemarkCls):
     return warnings
 
 
+# --------------------------------------------------------------------
+# 休業・営業時間の変更（github #42）
+#
+# 休業や営業時間の変更は、予測に2つの経路で入り得る。
+#   - 計画休業の印（913 休業・祝日カレンダー。朝・昼・夜の時間帯ごと）: 過去の
+#     計画休業の実績から求めた割合で補正する。上下限で切らない
+#   - 所見の係数: 運営者の見立てを掛ける。1日の合成で 0.5〜1.5 に切る
+# 終日休業と、時間帯の区切りに合う変更（17時より営業開始など）は印で正確に表せるので
+# 印を使い、所見は記録のみにする。区切りの途中で変わる変更（15時より営業開始など）は
+# 印で表せないので係数を使う。同じ日に印と係数を重ねると二重に効く。
+# 判定は名前と根拠の文から機械的に行う推定なので、確定は止めず警告にとどめる。
+# --------------------------------------------------------------------
+
+# 休業・営業時間の変更を示す語
+CLOSURE_WORDS = r'休業|休館|営業時間|営業開始|営業終了|開店|閉店|臨時休|定休'
+# 終日を示す語
+FULL_DAY_WORDS = r'終日|全日|一日中|1日中'
+# 時刻（17時・17:00）
+HOUR_RE = re.compile(r'(?<!\d)([0-2]?\d)\s*(?:時|:\d{2})')
+# 時間帯の区切り（朝 8〜12時・昼 12〜17時・夜 17〜23時の境目と、営業の始まり・終わり）。
+# 計画休業の印は時間帯ごとなので、これらの時刻で変わるものは印で表せる
+CLOSURE_BOUNDARY_HOURS = (8, 12, 17, 23)
+
+CLOSURE_FULL = 'full'          # 終日休業
+CLOSURE_BOUNDARY = 'boundary'  # 時間帯の区切りに合う変更
+CLOSURE_MID = 'mid'            # 時間帯の途中で変わる変更
+
+# 他の施設のことだと分かる語。他の施設の休業は、こちらの休業ではない
+OTHER_FACILITY_WORDS = r'近隣|近所|周辺|近く|競合|他社|他店|他の施設|他施設|同業'
+
+
+def com_closure_kind(pEvent, pRemarkText=''):
+    """
+    イベントが休業・営業時間の変更なら、その形（CLOSURE_*）を返す。違えば None。
+
+    名前と根拠の文と、所見の本文のうちイベントの開始日に触れた項目で判定する。
+    名前や根拠に時刻が書かれないことがある（「設備点検による営業時間変更」だけ）ので、
+    本文の項目も見る。時刻が書かれていなければ終日休業、書かれた時刻がすべて区切りなら
+    区切りに合う変更、1つでも区切りでなければ途中の変更とみなす
+    """
+    items = sub_date_items(sub_normalize_text(pRemarkText), pEvent.get('start_date'))
+    text = sub_normalize_text(
+        f"{pEvent.get('name') or ''} {pEvent.get('rationale') or ''} {' '.join(items)}")
+    # 営業時間の延長は休業ではなく、計画休業の印では表せない（係数で表す）
+    if not re.search(CLOSURE_WORDS, text) or re.search(r'延長', text):
+        return None
+    # 他の施設の休業（近隣の施設が改修で休業する、など）は、こちらの来場が増える出来事で、
+    # こちらの休業の印で表してはいけない。来場が増える見立て（係数 > 1）も同じ
+    if re.search(OTHER_FACILITY_WORDS, text):
+        return None
+    mid = pEvent.get('factor_mid')
+    if isinstance(mid, (int, float)) and mid > 1.0:
+        return None
+    hours = [int(h) for h in HOUR_RE.findall(text)]
+    if not hours or re.search(FULL_DAY_WORDS, text):
+        return CLOSURE_FULL if re.search(r'休業|休館|臨時休|定休', text) else None
+    if all(h in CLOSURE_BOUNDARY_HOURS for h in hours):
+        return CLOSURE_BOUNDARY
+    return CLOSURE_MID
+
+
+def sub_event_days(pEvent):
+    """イベントの日付の並び。終了日が無ければ開始日だけ（恒久的な変化の続きは見ない）"""
+    start = sub_parse_date(pEvent.get('start_date'))
+    if start is None:
+        return []
+    end = sub_parse_date(pEvent.get('end_date')) if pEvent.get('end_date') else start
+    if end is None or end < start:
+        end = start
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+
+
+def com_closure_marks(pDays):
+    """
+    日付ごとの 913 の休業の印のうち、予測に効くもの。印のある日だけ返す。
+
+    予測に効くのは、終日休業（回帰変数）と、計画休業の時間帯（休業の補正）。
+    天候などで後から付けた休業の印は、未来について予見できないので予測には使わない
+    """
+    from .com_utils import com_parse_temp_closed
+    marks = {}
+    for r in Ta220Memo.objects.filter(business_day__in=list(pDays)).values(
+            'business_day', 'closed_flg', 'temp_closed'):
+        parsed = com_parse_temp_closed(r['temp_closed'] or 0)
+        if r['closed_flg'] or any(v['planned'] for v in parsed.values()):
+            marks[r['business_day']] = True
+    return marks
+
+
+def com_check_closures(pEvents, pRemarkText=''):
+    """
+    休業・営業時間の変更の表し方を確かめ、警告の文字列リストを返す（github #42）。確定は止めない。
+
+    - 終日休業・区切りに合う変更に係数がある → 印で表し、記録のみにするよう伝える
+    - 終日休業・区切りに合う変更で、その日に 913 の印が無い → 印を付けるよう伝える
+    - 予測に使う係数があり、その日に 913 の休業の印もある → 二重に効く
+    - 係数の中央が予測の下限（EVENT_FACTOR_MIN）より小さい → 予測では切られる
+    """
+    from .com_forecast import EVENT_FACTOR_MIN
+
+    warnings = []
+    for index, event in enumerate(pEvents):
+        label = f'{index + 1}件目「{event.get("name") or "(名称なし)"}」'
+        kind = com_closure_kind(event, pRemarkText)
+        has_factor = event.get('use_for_forecast') and event.get('factor_mid') is not None
+        # 印の案内と二重掛けは、今日以降の日だけを見る。所見の係数は学習期間より後の
+        # 日にしか掛からず、過去の日の印は予測の補正に関わらない
+        today = timezone.localdate()
+        days = [d for d in sub_event_days(event) if d >= today]
+        marks = com_closure_marks(days) if days else {}
+
+        if kind in (CLOSURE_FULL, CLOSURE_BOUNDARY):
+            what = '終日休業' if kind == CLOSURE_FULL else '時間帯の区切りに合う営業時間の変更'
+            if has_factor:
+                warnings.append(
+                    f'{label}: {what}は、休業・祝日カレンダー（913）の計画休業の印で表せます。'
+                    '印は過去の休業の実績から補正するので、係数より正確です。'
+                    'このイベントは種別を「記録のみ」にしてください。')
+            missing = [d for d in days if d not in marks]
+            if missing:
+                warnings.append(
+                    f'{label}: 休業・祝日カレンダー（913）で、'
+                    f'{"・".join(f"{d.month}/{d.day}" for d in missing[:5])}'
+                    f'{" ほか" if len(missing) > 5 else ""}に計画休業の印を付けてください。')
+
+        if has_factor and marks:
+            marked = [d for d in days if d in marks]
+            warnings.append(
+                f'{label}: {"・".join(f"{d.month}/{d.day}" for d in marked[:5])}'
+                f'{" ほか" if len(marked) > 5 else ""}には休業・祝日カレンダー（913）の休業の印があります。'
+                '係数と印の両方で二重に効きます。どちらか一方にしてください。')
+
+        if has_factor and event['factor_mid'] < EVENT_FACTOR_MIN:
+            warnings.append(
+                f'{label}: 係数（中央 {event["factor_mid"]}）は、予測では {EVENT_FACTOR_MIN} で切られます'
+                '（1日の係数は 0.5〜1.5 に収める）。')
+
+    return warnings
+
+
+# --------------------------------------------------------------------
+# 数量の書かれていない所見の聞き返し（github #45）
+#
+# 数量が無いと、モデルによって「係数なし」と「推測の係数」に分かれ、運営者は
+# 予測に効かせるならどれくらいかを考える機会が無いまま確定しがちだった。
+# 推測の係数は解析の後始末で外し（com_remark_ai）、係数の無いイベントには画面で
+# 「予測に効かせますか、どれくらいですか」と聞き返す。答えは根拠に残す。
+# --------------------------------------------------------------------
+
+def com_event_has_quantity(pEvent, pRemarkText):
+    """
+    イベントの見立ての数量が、所見の本文に書かれているか。
+
+    本文のうちイベントの開始日に触れた項目で見る。複数の出来事を書いた所見で、
+    別の出来事の数量を拾わないため。日付に触れた項目が無ければ本文全体で見る
+    """
+    text = sub_normalize_text(pRemarkText)
+    scope = sub_date_items(text, pEvent.get('start_date'), LINE_SPLIT_RE) or [text]
+    return any(re.search(p, item) for item in scope for p in QUANTITY_PATTERNS)
+
+
+def sub_needs_answer(pEvent, pRemarkText):
+    """
+    聞き返す対象か。期間限定・恒久的な変化で係数が無く、今日以降に掛かり、
+    休業（#42）でも天候（#44）でもないもの。
+    休業と天候は、もともと係数で表さないので聞き返さない。
+
+    用途の「予測」では判定しない。係数の無いイベントは、正規化（com_normalize_events）で
+    「予測」が外されるため、運営者が外したのかどうかが分からない。終わった出来事は
+    予測に関わらないので聞かない（確定済みの過去の月で毎回聞かれると、読まれなくなる）
+    """
+    if pEvent.get('type') not in (EVENT_TYPE_PERIOD, EVENT_TYPE_LEVEL_SHIFT):
+        return False
+    if pEvent.get('factor_mid') is not None:
+        return False
+    last = sub_parse_date(pEvent.get('end_date') or pEvent.get('start_date')) \
+        if pEvent.get('type') == EVENT_TYPE_PERIOD else None
+    if last is not None and last < timezone.localdate():
+        return False
+    if com_closure_kind(pEvent, pRemarkText):
+        return False
+    text = f"{pEvent.get('rationale') or ''} {pEvent.get('name') or ''}"
+    return not any(re.search(p, text) for p in WEATHER_MARKERS)
+
+
+def com_answer_indexes(pRemarkText, pEvents):
+    """画面で聞き返すイベントの番号（0始まり）"""
+    return [i for i, event in enumerate(pEvents) if sub_needs_answer(event, pRemarkText)]
+
+
 def sub_periods_overlap(pStart, pEnd, pOther):
     """イベントの期間が重なるか。終了日が無ければ終わりなしとして扱う"""
     other_start = sub_parse_date(pOther.get('start_date'))
@@ -910,6 +1100,29 @@ SAME_DAY_MARKERS = (
     r'当日', r'のみ', r'だけ', r'1日|一日', r'限り',
 )
 
+# 1日だけの出来事かを項目ごとに判定するとき（github #43）に使う語。
+#
+# 日付の表現（DATE_PATTERNS と同じものを1つの正規表現にする）。左から順に試すので、
+# 「8月1日」は「8月1日」として1回だけ数える（DATE_PATTERNS を別々に数えると
+# 「8月1日」と「8月」の2回になる）
+DATE_RE = re.compile('|'.join(f'(?:{p})' for p in DATE_PATTERNS))
+
+# 始まりを示す語は、日付の直後にあるときだけ数える（「8/1から」「8/1(土)〜」「5/29-31」）。
+# 「15時より営業開始」の「より」は時刻の話で、期間の始まりではない。
+# 終わりを示す語は END_MARKERS より狭くする。END_MARKERS の「間」は「営業時間」にも、
+# 「一時」は「一時休業」にも当たり、1日だけの出来事を期間と読んでしまう。
+# 「まで」は時刻の後（17時まで）を除く
+SINGLE_DAY_START_RE = re.compile(
+    rf'(?:{DATE_RE.pattern})\s*(?:\([^)]*\))?\s*(?:から|より|以降|以後|[〜~\-])')
+SINGLE_DAY_END_RE = re.compile(r'(?<!時)まで|終了|再開|完了|解消')
+
+# 所見の項目の区切り。行・文（。）・箇条書きの印（・・●■・行頭の - *）
+ITEM_SPLIT_RE = re.compile(r'[\n。]|[・●■]|(?:^|\s)[-*]\s')
+
+# 行と箇条書きだけで区切る（文では区切らない）。1つの出来事の数量が、日付のある文の
+# 次の文に書かれることが多い（「10/1〜10/31 にキャンペーン。昨年は1割増。」）（github #45）
+LINE_SPLIT_RE = re.compile(r'\n|[・●■]|(?:^|\s)[-*]\s')
+
 
 # --------------------------------------------------------------------
 # 根拠と係数の突き合わせ（gitea issue #52）
@@ -937,7 +1150,43 @@ NO_FACTOR_MARKERS = (
 WEATHER_MARKERS = (
     r'猛暑', r'酷暑', r'暑さ', r'寒さ', r'気温', r'天候', r'天気',
     r'台風', r'大雨', r'豪雨', r'降雨', r'雨', r'雪', r'梅雨', r'秋雨', r'前線',
+    # github #44: 「暑天による…」と名付けたモデルがあり、拾えなかった
+    r'暑天', r'高温', r'暑い', r'低温', r'寒い', r'寒波', r'冷夏', r'暖冬', r'酷寒',
+    r'強風', r'荒天', r'悪天',
 )
+
+# 天候の係数の指摘。確定の画面では、承知済みにしないと確定できない（github #44）
+WEATHER_FACTOR_MESSAGE = (
+    '天候は予測モデルが気温の回帰変数で扱っています。係数で掛けると、気温の効果を二重に'
+    '数えるおそれがあります。予測の補正には使わず、記録のみにすることを勧めます。')
+
+
+def sub_weather_factor(pEvent):
+    """天候に起因する出来事に、予測に使う係数が付いているか（名前と根拠の文で判定）"""
+    if not pEvent.get('use_for_forecast') or pEvent.get('factor_mid') is None:
+        return False
+    text = f"{pEvent.get('rationale') or ''} {pEvent.get('name') or ''}"
+    return any(re.search(p, text) for p in WEATHER_MARKERS)
+
+
+def com_check_weather_ack(pEvents):
+    """
+    天候の係数を予測に使うイベントで、承知済みになっていないものを、確定できない理由として返す
+    （github #44）。
+
+    天候の見込み（猛暑の予報など）は係数ではなく、予測の気温の前提で扱うべきもの。
+    警告だけでは読み飛ばされ、係数が予測に入っていた。使う場合は、指摘を読んだうえで
+    「承知済み」にしてから確定する。確定の画面（480）でだけ使い、取り込み（991）の検査には
+    入れない（確定済みの所見を取り込めなくなるため）
+    """
+    errors = []
+    for index, event in enumerate(pEvents):
+        if sub_weather_factor(event) and not event.get('ack'):
+            errors.append(
+                f'{index + 1}件目「{event.get("name") or "(名称なし)"}」: 天候の係数を予測に使う設定です。'
+                '記録のみにするか、指摘を読んで「内容を確認した」にチェックを入れてから確定してください。')
+    return errors
+
 
 # 見立てが推測であることを示す語。推測なら幅に「効果なし（1.00）」を含める
 GUESS_MARKERS = (
@@ -996,11 +1245,8 @@ def sub_check_rationale(pEvent):
                 f'根拠の数値（{shown}）と中央の係数（{sub_format_factor(mid)}）が'
                 '食い違っています。')
 
-    if pEvent.get('use_for_forecast') and mid is not None \
-            and any(re.search(p, rationale + ' ' + name) for p in WEATHER_MARKERS):
-        messages.append(
-            '天候は予測モデルが気温の回帰変数で扱っています。事前に計画できる出来事'
-            'ではないため、予測の補正には使わないことを勧めます。')
+    if sub_weather_factor(pEvent):
+        messages.append(WEATHER_FACTOR_MESSAGE)
 
     # 推測かどうかは、根拠の強さ（gitea issue #53）で選ばれていればそれを、
     # 選ばれていなければ根拠の語で見る。「個別指定」で幅を手で狭めた場合に拾う
@@ -1110,8 +1356,10 @@ def com_check_grounding(pRemarkText, pEvents):
         if text and end and event.get('type') == EVENT_TYPE_PERIOD:
             if start == end:
                 # 1日だけと明記されていれば、終了日は本文から導ける。
-                # 明記が無ければ、終わりが読み取れず開始日を複写した疑いが強い
-                if not has_same_day:
+                # 「8/1に休業」のように、日付が1つで始まり・終わりを示す語の無い書き方も
+                # 普通は1日だけの出来事（github #43）。どちらでもなければ、終わりが
+                # 読み取れず開始日を複写した疑いが強い
+                if not has_same_day and not sub_single_day_item(text, start):
                     messages.append(
                         '開始日と終了日が同じですが、所見に1日だけの出来事とは書かれていません。'
                         '終わりの時期が読み取れず、開始日を複写した可能性があります。')
@@ -1127,6 +1375,45 @@ def com_check_grounding(pRemarkText, pEvents):
                              'ack': bool(event.get('ack'))})
 
     return findings
+
+
+def sub_single_day_item(pText, pDate):
+    """
+    所見の中で pDate に触れている項目が、1日だけの出来事として書かれているか（github #43）。
+
+    項目（行・文・箇条書き）ごとに見る。複数の出来事を書いた所見は、本文全体では
+    日付が2つ以上あっても、項目ごとには1つのことが多い。pDate に触れている項目のうち、
+    日付の表現がその1つだけで、始まりを示す語（から・より・以降・〜）も終わりを示す語
+    （まで・終了・再開…）も無いものがあれば、1日だけと読む。
+    pDate に触れている項目が見つからなければ False（以前どおり指摘する）。
+
+    同じ日付に触れた項目が複数あるとき（「5/29 試打会」と「5/29-31 クーポン」）は、
+    1つでも1日だけと読めれば True。すべてに求めると、1日だけの出来事まで指摘してしまう
+    """
+    for item in sub_date_items(pText, pDate):
+        if (len(DATE_RE.findall(item)) == 1
+                and not SINGLE_DAY_START_RE.search(item)
+                and not SINGLE_DAY_END_RE.search(item)):
+            return True
+    return False
+
+
+def sub_date_items(pText, pDate, pSplit=None):
+    """
+    所見の項目（行・文・箇条書き）のうち、pDate に触れているものを返す。
+
+    本文での書き方は 8/1・08/01・8月1日・2026-08-01（月・日のゼロ埋めは問わない）。
+    pSplit で区切り方を変えられる（既定は行・文・箇条書き。数量を探すときは文で
+    区切らない LINE_SPLIT_RE を使う）
+    """
+    day = sub_parse_date(pDate)
+    if day is None or not pText:
+        return []
+    mention = re.compile(
+        rf'(?<!\d)0?{day.month}\s*/\s*0?{day.day}(?!\d)'
+        rf'|(?<!\d)0?{day.month}\s*月\s*0?{day.day}\s*日'
+        rf'|{day.year}-0?{day.month}-0?{day.day}(?!\d)')
+    return [item for item in (pSplit or ITEM_SPLIT_RE).split(pText) if mention.search(item)]
 
 
 def sub_normalize_text(pText):

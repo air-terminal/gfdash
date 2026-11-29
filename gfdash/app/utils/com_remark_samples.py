@@ -61,3 +61,49 @@ SAMPLES = [
 
 def com_get_remark_samples():
     return SAMPLES
+
+
+# 本文の検査（com_check_grounding）の「開始日と終了日が同じ」指摘の判定例（github #43）。
+#
+# モデルの出力ではなく検査の判定を確かめるもので、イベントは解析が正しく
+# 読んだ前提の値を置く。flag は「開始日を複写した可能性」の指摘が出るべきか。
+# 検査を変えたら com_check_grounding_samples() で確かめる
+GROUNDING_SAMPLES = [
+    # 日付が1つで、始まり・終わりを示す語が無い → 1日だけの出来事
+    {'text': '8/1にメンテナンスの為休業する。', 'start': '2026-08-01', 'flag': False},
+    {'text': '8/22(土)試打会を行う。', 'start': '2026-08-22', 'flag': False},
+    {'text': '8月1日は営業時間を短縮する。', 'start': '2026-08-01', 'flag': False},
+    # 複数の出来事: 項目ごとに見る（本文全体では日付が3つ）
+    {'text': '8月1日から8月31日まで夏祭り期間。\n・8/15は花火大会のため夜の来場が減る見込み。',
+     'start': '2026-08-15', 'flag': False},
+    # 時刻の「より」「まで」は、期間の始まり・終わりではない
+    {'text': '11/12(木)メンテナンスのため15時より営業開始。', 'start': '2026-11-12', 'flag': False},
+    {'text': '8/1は17時まで営業する。', 'start': '2026-08-01', 'flag': False},
+    # 月をゼロ埋めした書き方
+    {'text': '01/24(土)試打会。', 'start': '2026-01-24', 'flag': False},
+    # 1日だけと明記（以前から指摘しない）
+    {'text': '8/1当日のみ営業時間を延長する。', 'start': '2026-08-01', 'flag': False},
+    # 始まりだけが書かれている → 終わりは読めない（指摘する）
+    {'text': '8/1から改装工事を行う。', 'start': '2026-08-01', 'flag': True},
+    {'text': '8/1〜改装工事。', 'start': '2026-08-01', 'flag': True},
+    {'text': '5/29-31は各日クーポンを配信。', 'start': '2026-05-29', 'flag': True},
+    # その日付に触れていない（「上旬から」を 8/1 と読んだ） → 指摘する
+    {'text': '8月上旬から改装工事を予定。', 'start': '2026-08-01', 'flag': True},
+    # 同じ項目に日付が2つ → 期間かもしれない（指摘する）
+    {'text': '8/1、8/2に休業する。', 'start': '2026-08-01', 'flag': True},
+]
+
+
+def com_check_grounding_samples():
+    """GROUNDING_SAMPLES を検査に通し、期待と違ったものを返す（空なら全部合っている）"""
+    from .com_remark import EVENT_TYPE_PERIOD, com_check_grounding
+
+    wrong = []
+    for sample in GROUNDING_SAMPLES:
+        event = {'name': '見本', 'type': EVENT_TYPE_PERIOD,
+                 'start_date': sample['start'], 'end_date': sample['start']}
+        messages = [m for f in com_check_grounding(sample['text'], [event]) for m in f['messages']]
+        flagged = any('開始日を複写' in m for m in messages)
+        if flagged != sample['flag']:
+            wrong.append({'text': sample['text'], 'expected': sample['flag'], 'got': flagged})
+    return wrong

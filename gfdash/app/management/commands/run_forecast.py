@@ -5,7 +5,7 @@ from django.db.models import F
 from prophet import Prophet
 import numpy as np
 import pandas as pd
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import calendar
 import os
 
@@ -65,6 +65,23 @@ def sub_parse_train_until(pFromYm):
     """--from-ym の指定を、学習に使う最終日（前月末）に変換する。指定が無ければ None"""
     first = sub_parse_from_ym(pFromYm)
     return first - timedelta(days=1) if first else None
+
+
+def sub_closure_event_overlap(pEvents, pPlanned, pAfterDay):
+    """
+    計画休業の印がある日のうち、予測に使う所見の係数も掛かった日（学習期間の後だけ）を返す
+    """
+    days = []
+    for day in sorted(pPlanned or {}):
+        if pAfterDay is not None and day <= pAfterDay:
+            continue
+        for event in pEvents:
+            start = date.fromisoformat(event['start_date'])
+            end = date.fromisoformat(event['end_date']) if event.get('end_date') else None
+            if start <= day and (end is None or day <= end):
+                days.append(day)
+                break
+    return days
 
 
 def sub_apply_closure_factor(pForecastDf, pPlanned, pAdjustment):
@@ -404,6 +421,15 @@ class Command(BaseCommand):
                 stats = com_apply_event_factors(forecast_df, events, last_train_day)
 
             self.stdout.write(f"  対象日数: {stats['days']}日")
+
+            # 計画休業の印と所見の係数が同じ日に重なると、二重に効く（github #42）。
+            # 掛けたうえで、ログと実行履歴に残して後から気づけるようにする
+            both = sub_closure_event_overlap(events, planned, last_train_day)
+            if both:
+                days_text = '・'.join(f'{d.month}/{d.day}' for d in both[:10]) + (' ほか' if len(both) > 10 else '')
+                overlap_note = f"計画休業の印と所見の係数が重なった日: {len(both)}日（{days_text}）"
+                self.stdout.write(self.style.WARNING(f"  {overlap_note}"))
+                com_update_ai_run(run, note=' / '.join(p for p in [run.note, overlap_note] if p))
             if stats['clipped']:
                 # 合成後の係数が上下限で切られた。見立てが重なりすぎている合図
                 # なので、実行履歴にも残して比較のときに気づけるようにする

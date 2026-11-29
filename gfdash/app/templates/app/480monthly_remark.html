@@ -72,6 +72,20 @@
     .gf_ev_warns_ack .gf_ev_ack { border-top-color: #E0E3E6; }
     .gf_ev_ack input { margin-right: 4px; }
     .gf_ev_body { padding: 10px 12px 4px; }
+    /* 数量の書かれていない所見の聞き返し（github #45）。指摘とは色を分ける（直すべき誤りではない） */
+    .gf_ev_ask {
+      padding: 8px 12px; background-color: #F0F6FB; border-bottom: 1px solid #D6E6F2;
+      font-size: 12px; color: #2A5675; line-height: 1.6;
+    }
+    .gf_ev_ask .fa { color: #3498DB; margin-right: 4px; }
+    .gf_ev_ask_btns { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; }
+    .gf_ev_ask_btns .btn { margin: 0; }
+    .gf_ev_collapsed .gf_ev_ask { display: none !important; }
+    /* 書き方のコツ（github #45）。既定は畳む */
+    .gf_rmk_tips { margin-top: 6px; font-size: 12px; color: #5A738E; }
+    .gf_rmk_tips summary { cursor: pointer; color: #3498DB; }
+    .gf_rmk_tips ul { margin: 6px 0 4px 0; padding-left: 20px; }
+    .gf_rmk_tips p { margin: 4px 0 0 0; }
 
     /* 畳んだカード。見出しの1行だけを出し、要約（期間・増減率・用途）を添える。
        入力欄は DOM に残す（保存・確定・指摘の処理は畳んでいても全件を読む）（github issue #27） */
@@ -268,6 +282,19 @@
                  （実運用では10行を超えて書く。github issue #27） -->
             <textarea id="remark_text" class="form-control" rows="12" style="max-height: 70vh;"
                       placeholder="例）10月上旬に近隣へ競合施設が開業する予定。同規模の施設のため、影響は数%程度の減少と見込む。&#10;10月15日にボールを全交換する。"></textarea>
+
+            <!-- 書き方のコツ（github #45）。数量の無い所見は、解析の後で聞き返すことになる -->
+            <details class="gf_rmk_tips">
+              <summary><i class="fa fa-lightbulb-o"></i> 書き方のコツ（予測に効かせたい出来事）</summary>
+              <ul>
+                <li><b>いつ</b>: 始まりと終わりの日付（「10/1〜10/31」「10/15のみ」）。終わりが決まっていなければ「終了未定」</li>
+                <li><b>どれくらい</b>: 来場者数がどれだけ増減しそうか（「1割増」「5%減」）。分からなければ書かなくて構いません（解析の後で聞き返します）</li>
+                <li><b>なぜ</b>: そう見込む理由（昨年の同じ企画の結果、告知の範囲など）</li>
+                <li>休業や営業時間の変更は、休業・祝日カレンダー（913）に計画休業の印を付けてください。所見には出来事として書けば十分です</li>
+                <li>天候の見込み（猛暑の予報など）は、出来事として書けば十分です（予測には係数として入れません）</li>
+              </ul>
+              <p>例）10/1〜10/31 に20周年キャンペーンを行う。昨年の周年企画では期間中の来場が1割ほど増えたので、今回も1割増と見込む。</p>
+            </details>
 
             <!-- 押せる順序を絞る。4つが常に押せると、どれから押すのか読み取れない。
                  解析はサーバに保存済みの本文を読むため、編集したまま解析させると
