@@ -693,9 +693,9 @@ function runBatch(batchType) {
         confirmMsg = postData.ym + " を基準とした [" + selectedModeText + "] レポート生成を実行しますか？\n"
                    + "(" + gLlmEngine.name + " / " + paramText.join(" / ") + ")";
 
-        // レビューは月の合計を前年と比べる。途中の月で実行すると前年の半分の
-        // ような表になり、月を間違えて押したことに生成後まで気づけない。
-        // 実行前にデータが月末まであるかを問い合わせ、無ければ確認文に添える
+        // 途中の月で実行すると、締め日までの速報になる（github #47）。
+        // 月を間違えて押したことに生成後まで気づけないので、実行前に
+        // データが月末まであるかを問い合わせ、無ければ確認文に添える
         if (postData.mode === 'review') {
             sub490_reviewDataCheck(postData.ym, function(pWarning) {
                 sub490_confirmAndRun(batchType, postData, confirmMsg, pWarning);
@@ -726,7 +726,7 @@ function sub490_reviewDataCheck(pYm, pCallback) {
         if (res.last_day) {
             warning = pYm + " の来場者データは " + sub490_fmtMd(res.last_day)
                     + " までです（月末は " + sub490_fmtMd(res.month_end) + "）。\n"
-                    + "途中までのデータで実行しても良いですか？";
+                    + "途中までのデータで、速報として作成します。実行しても良いですか？";
         } else {
             warning = pYm + " の来場者データがありません。\n実行しても良いですか？";
         }

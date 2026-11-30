@@ -119,14 +119,17 @@ def com_collect_weather(pMonthStart, pMonthEnd, pCurDays, pPrevStart, pPrevEnd, 
     """
     当月と前年同月の天候の材料と、過去N年の同月平均。
 
-    pCurDays / pPrevDays は report_data の日別来場（closed / marks / daytype 付き）
+    pCurDays / pPrevDays は report_data の日別来場（closed / marks / daytype 付き）。
+    速報（github #47）では pMonthEnd / pPrevEnd が締め日になる。過去N年の平均も
+    同じ日付の範囲で取る（途中までの雨の日数を、例年の月全体と比べない）
     """
     slot_hours = sub_slot_hours()
     threshold = sub_rain_threshold()
 
     cur = sub_year_weather(pMonthStart, pMonthEnd, pCurDays, slot_hours, threshold)
     prev = sub_year_weather(pPrevStart, pPrevEnd, pPrevDays, slot_hours, threshold)
-    baseline = sub_baseline(pMonthStart, slot_hours, threshold)
+    baseline = sub_baseline(pMonthStart, pMonthEnd, slot_hours, threshold)
+    partial = pMonthEnd.day < calendar.monthrange(pMonthStart.year, pMonthStart.month)[1]
 
     # 発生したら取り上げる群を、この月に出すか（当月・前年に起きた、または例年起きる月）
     shown = {}
@@ -144,6 +147,8 @@ def com_collect_weather(pMonthStart, pMonthEnd, pCurDays, pPrevStart, pPrevEnd, 
         'shown': shown,
         'threshold': threshold,
         'business_hours': (business[0] - 1, business[-1]) if business else None,
+        # 例年の平均の呼び方。速報では月全体ではないので「同じ期間」
+        'same_period': '同じ期間' if partial else '同月',
     }
 
 
@@ -489,17 +494,21 @@ def sub_summary(pFlags):
     }
 
 
-def sub_baseline(pMonthStart, pSlotHours, pThreshold):
+def sub_baseline(pMonthStart, pMonthEnd, pSlotHours, pThreshold):
     """
     過去N年（当月と前年を除く）の同月の要約の平均。
 
     年ごとに日別値が無ければその年は数えない。時別値が要る項目は、時別値のある
-    年だけで平均する。項目ごとに年数を持ち、BASELINE_MIN_YEARS に満たなければ None
+    年だけで平均する。項目ごとに年数を持ち、BASELINE_MIN_YEARS に満たなければ None。
+    各年とも pMonthEnd と同じ日まで（速報なら締め日まで、普通は月末まで）
     """
+    # 月末まであるときは各年とも月末まで（2月を前年の28日で切らない）
+    whole = pMonthEnd.day == calendar.monthrange(pMonthStart.year, pMonthStart.month)[1]
     per_year = []
     for back in range(2, 2 + BASELINE_YEARS):
         start = date(pMonthStart.year - back, pMonthStart.month, 1)
-        end = start.replace(day=calendar.monthrange(start.year, start.month)[1])
+        last = calendar.monthrange(start.year, start.month)[1]
+        end = start.replace(day=last if whole else min(pMonthEnd.day, last))
         flags = sub_month_flags(start, end, pSlotHours, pThreshold)
         if flags:
             per_year.append(sub_summary(flags))
@@ -548,9 +557,13 @@ def sub_definitions(pWeather):
     }
 
 
-def com_render_weather_block(pWeather, pPrevMonth):
-    """段2（天候）の材料。日別の表は渡さず、影響の平均と気象の要約を渡す"""
-    pym = pPrevMonth.strftime('%Y年%m月')
+def com_render_weather_block(pWeather, pPrevLabel):
+    """
+    段2（天候）の材料。日別の表は渡さず、影響の平均と気象の要約を渡す。
+
+    pPrevLabel は前年の呼び方（「2025年11月」、速報なら「2025年11月1日〜27日」）
+    """
+    pym = pPrevLabel
     cur, prev = pWeather['cur'], pWeather['prev']
     definitions = sub_definitions(pWeather)
 
@@ -627,7 +640,7 @@ def sub_baseline_years(pWeather):
 def sub_summary_columns_text(pWeather, pPym):
     years = sub_baseline_years(pWeather)
     if years:
-        return f'当月 / {pPym} / 過去{years}年の同月平均。年数が違う項目は括弧で示す'
+        return f"当月 / {pPym} / 過去{years}年の{pWeather['same_period']}平均。年数が違う項目は括弧で示す"
     return f'当月 / {pPym}。例年の平均を出せるだけの蓄積が無い'
 
 
@@ -676,9 +689,9 @@ def sub_summary_keys(pWeather):
     return keys
 
 
-def com_render_weather_table(pWeather, pPrevMonth):
+def com_render_weather_table(pWeather, pPrevLabel):
     """「天候の影響考察」の下に置く表。気象の要約だけ（影響の表は読み手には要らない）"""
-    pym = pPrevMonth.strftime('%Y年%m月')
+    pym = pPrevLabel
     lines = []
 
     years = sub_baseline_years(pWeather)

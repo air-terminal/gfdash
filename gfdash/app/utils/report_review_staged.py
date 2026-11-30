@@ -18,8 +18,9 @@ from ..models import Tz305MonthlyRemark
 from .com_remark import com_build_remark_section
 from .report_common import ReportResult, com_build_common_header
 from .report_data import (
-    com_collect_review_data, com_render_attendance_block, com_render_daytype_table,
-    com_render_dekad_table, com_render_headline_table,
+    com_collect_review_data, com_preliminary_notice, com_prev_label, com_render_attendance_block,
+    com_render_daytype_table, com_render_dekad_table, com_render_headline_table,
+    com_preliminary_note, com_preliminary_rule, com_render_outlook_block, com_render_outlook_table,
 )
 from .report_weather import (
     EVENT_GROUPS, com_render_weather_block, com_render_weather_table, sub_baseline_years,
@@ -39,7 +40,10 @@ ENGINE_NAME = 'staged'
 #         段4: 見出しの指示を「- 「見出し」: …」の形にした（#39）。
 #         共通の前置きに日本語の指定（#41）。
 #         後処理（#39〜#41）は文面ではないが、同じ版で入れた
-PROMPT_VERSION = 'v1.2.0'
+# v1.3.0: 月の途中で作ると「速報」にする（github #47）。当月・前年・予測・天候を
+#         締め日までの同じ日付の範囲で集計し、まとめの段に月末の見込みを渡して、
+#         月全体の結論を書かせない。月末までそろった月の材料と指示は変わらない
+PROMPT_VERSION = 'v1.3.0'
 
 # このエンジンの実行パラメータの既定。.env の明示指定と引数・画面の値が優先する
 # （report_engines.com_resolve_llm_params）。
@@ -86,6 +90,10 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
     data = com_collect_review_data(pBaseMonth)
     header = com_build_common_header(pCustomText)
     ym = pBaseMonth.strftime('%Y年%m月')
+    pre = data['preliminary']
+    if pre:
+        # 段ごとの【作業】の頭に出る。どの段も、月の途中までの材料だと分かって読む
+        ym += f"（速報: {pre['start']:%m/%d}〜{pre['cutoff']:%m/%d}、{pre['days']}日分）"
 
     remark_section, remark_snapshot = com_build_remark_section(
         [pBaseMonth], Tz305MonthlyRemark.REMARK_CLS_REVIEW)
@@ -102,18 +110,25 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
     table = com_render_headline_table(data)
     prompts.append({'name': STAGE_SUMMARY, 'text': sub_prompt_summary(header, ym, data, table)})
 
+    # 見出しの下に置く表。文章が引く数値の根拠を、同じ数値から作った表で示す。
+    # LLM には渡さない（渡すと書き写して冗長になる）。生成後にコードで置く
+    section_tables = [
+        (HEADING_HEADLINE, com_render_dekad_table(data)),
+        (HEADING_DAYTYPE, com_render_daytype_table(data)),
+        (HEADING_WEATHER, com_render_weather_table(data['weather'], com_prev_label(data))),
+    ]
+    if pre:
+        section_tables.append((HEADING_OVERALL, com_render_outlook_table(pre)))
+
     return {
         'prompts': prompts,
         'remark_snapshot': remark_snapshot,
         'has_remark': bool(remark_section),
         'headline_table': table,
-        # 見出しの下に置く表。文章が引く数値の根拠を、同じ数値から作った表で示す。
-        # LLM には渡さない（渡すと書き写して冗長になる）。生成後にコードで置く
-        'section_tables': [
-            (HEADING_HEADLINE, com_render_dekad_table(data)),
-            (HEADING_DAYTYPE, com_render_daytype_table(data)),
-            (HEADING_WEATHER, com_render_weather_table(data['weather'], data['prev_month'])),
-        ],
+        'section_tables': section_tables,
+        # 速報の断りと、実行の記録の備考（run_llm_analysis がレポートの冒頭と tz310 に置く）
+        'preface': com_preliminary_notice(pre),
+        'note': com_preliminary_note(pre),
     }
 
 
@@ -173,7 +188,7 @@ def sub_prompt_weather(pHeader, pYm, pData):
                          '日付を除いてそのまま添える（施設の条件と突き合わせるため）'
                          if weather['shown']['wind'] else ''))
     years = sub_baseline_years(weather)
-    compare_to = f'前年同月・過去{years}年の同月平均' if years else '前年同月'
+    compare_to = f"前年同月・過去{years}年の{weather['same_period']}平均" if years else '前年同月'
     points.append(f'{compare_to}と比べて、気温が高かったか低かったか、雨の日数・強い雨'
                   + ('・' + '・'.join(shown_names) if shown_names else '') + 'の日数が多かったか少なかったか')
     numbered = '\n'.join(f'  {i}. {text}' for i, text in enumerate(points, start=1))
@@ -184,7 +199,7 @@ def sub_prompt_weather(pHeader, pYm, pData):
 {pYm} の天候と来場者数の関係を、次のデータから事実として箇条書きにしてください。
 天候の判定と群ごとの平均はデータに付けてあります。数値を読んで「どちらが多かったか」を述べてください。
 
-{com_render_weather_block(weather, pData['prev_month'])}
+{com_render_weather_block(weather, com_prev_label(pData))}
 
 {STAGE_RULES}
 {DATA_STAGE_RULES}
@@ -221,6 +236,17 @@ def sub_prompt_summary(pHeader, pYm, pData, pTable):
     if decline >= MEMBER_DECLINE_MONTHS:
         notice = (f"\n■ 客層の注意\nメンバー来場の前年同月比は直近 {decline} か月続けてマイナスです。\n")
 
+    # 速報（github #47）。月末の見込みを材料に足し、総括の書き方を指示の最後で変える。
+    # 月末までそろった月では、どちらも空で、指示は v1.2.0 と同じになる
+    outlook = com_render_outlook_block(pData['preliminary'])
+    if outlook:
+        notice += f"\n{outlook}\n"
+    preliminary_rule = com_preliminary_rule(pData['preliminary'], f'「{HEADING_OVERALL}」', number=11)
+    overall = ('締め日までの期間を3〜4文で。上の4つの見出しの分析総括をつなげて、この期間をどう読むか'
+               if pData['preliminary'] else
+               '月全体を3〜4文で。上の4つの見出しの分析総括をつなげて、この月をどう読むか')
+    span = '締め日までの期間' if pData['preliminary'] else '月全体'
+
     return f"""{pHeader}
 
 【作業】
@@ -241,11 +267,11 @@ def sub_prompt_summary(pHeader, pYm, pData, pTable):
 
 【出力の形】
 1. 次の5つの見出し（###）で構成してください。見出しの文言は「」の中のとおりにし、「」や記号は付けないでください（例: ### {HEADING_HEADLINE}）。
-   - 「{HEADING_HEADLINE}」: 冒頭に上の数値表を置き、続けて月全体の動きと客層（メンバー／ビジター）を文章で。旬（上旬・中旬・下旬）ごとの動きと、期間のまとまり（連休・特別営業・休日カレンダーの期間）もここに書く。前年比の違いが土日祝の日数の違いで説明できそうなときは、そう読めることに触れる。予測から大きくずれた旬が観察にあれば、どの日がずれを作り、その日に何があったかに触れる
+   - 「{HEADING_HEADLINE}」: 冒頭に上の数値表を置き、続けて{span}の動きと客層（メンバー／ビジター）を文章で。旬（上旬・中旬・下旬）ごとの動きと、期間のまとまり（連休・特別営業・休日カレンダーの期間）もここに書く。前年比の違いが土日祝の日数の違いで説明できそうなときは、そう読めることに触れる。予測から大きくずれた旬が観察にあれば、どの日がずれを作り、その日に何があったかに触れる
    - 「{HEADING_DAYTYPE}」: 朝・昼・夜のどこが伸び、どこが落ちたか。日の区分（平日・土日・祝日・観察にあるその他の休日区分）の違い。旬や期間のまとまりの話はここに書かない
    - 「{HEADING_WEATHER}」: 雨（時間数・強さ・時間帯）の来場への効き方と、観察にある群（強風・猛暑日・冬日・雪のうち、観察に出ているものだけ）。**観察に出ていない群の名前を出さないでください**（例: 観察に猛暑日が無ければ猛暑日に触れない）。この見出しの【分析総括】は、前年同月や過去N年の平均と比べて天候面の支障が大きかった月か小さかった月かで締める。ただし群によって向きが違うときは「◯◯は平均より少なかったが、△△は多かった」と**群ごとに分けて**述べ、まとめて「多かった」「少なかった」と書かない。平均より多い群が1つでもあれば「支障は小さかった」と言い切らない。天候を来場者数の増減の理由に断定しない
    - 「{HEADING_FACTORS}」: 出来事ごとに、期間と来場への影響と運営者の見立て
-   - 「{HEADING_OVERALL}」: 月全体を3〜4文で。上の4つの見出しの分析総括をつなげて、この月をどう読むか
+   - 「{HEADING_OVERALL}」: {overall}
 2. 最初の4つの見出しは、それぞれ2つの段落で書いてください。
    - 1つ目の段落: 観察を2〜3文に要約した文章（書き写さない）。「事実:」のようなラベルは付けず、文章から始めてください
    - 2つ目の段落: 1つ目の段落との間に空行を1行置き、「**【分析総括】**」で始めて、1つ目の段落をつなげて読める1〜2文。例: 「【分析総括】雨の日は前年より多かったが、雨の日の平均は雨でない日と差が小さく、天候の影響は限定的と読める」
@@ -256,7 +282,7 @@ def sub_prompt_summary(pHeader, pYm, pData, pTable):
 7. 好調・不調にかかわらず、事実の分析と総括にとどめてください。
 8. 材料に「客層の注意」がある場合だけ、「会員台帳でアクティブ会員数の確認を」と1行添えてください。それ以外の提案・助言は書かないでください。
 9. 「運営上の出来事」の材料が「{NO_REMARK_TEXT}」なら、その見出しには「所見の登録はありません。」とだけ書き、【分析総括】も書かないでください。
-10. 全体で 700〜1000 字程度（数値表を除く）。"""
+10. 全体で 700〜1000 字程度（数値表を除く）。{preliminary_rule}"""
 
 
 def sub_member_decline_months(pData):

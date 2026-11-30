@@ -21,6 +21,13 @@ LLM に集計や比率の計算をさせると、転記や割り算で数値が�
 多かったか」を日別の表から LLM に読み取らせると、日を数え間違え、
 日付を列挙して終わる。群ごとの平均と差をこちらで出し、LLM には
 「どちらが多かったか」を述べさせるだけにする。
+
+月の途中で作るときは「速報」にする（github #47）。当月のデータがある最後の日を
+締め日とし、前年・予測・天候も同じ日付の範囲で集計する。途中までの実績を
+前年の月全体と比べると、前年比が大きなマイナスになり、まとめもそれを前提に
+書かれる。速報のときだけ、月末の見込み（前年並みに必要な残りの来場と、
+残りの日数の予測）をコードで計算して添える。月が締まった後に作り直せば、
+締め日が月末になり、普通のレポートになる。
 """
 
 import calendar
@@ -77,9 +84,10 @@ def com_collect_review_data(pBaseMonth):
     渡すので、1つの dict にまとめても段の独立性は崩れない。
     """
     month_start = pBaseMonth.replace(day=1)
-    month_end = sub_month_end(month_start)
+    # 速報なら締め日まで。以降の集計は当月・前年とも、この日付の範囲で揃える
+    month_end = com_cutoff_day(month_start)
     prev_start = month_start - relativedelta(years=1)
-    prev_end = sub_month_end(prev_start)
+    prev_end = com_same_day(prev_start, month_end)
 
     cur_days = sub_daily_attendance(month_start, month_end)
     prev_days = sub_daily_attendance(prev_start, prev_end)
@@ -106,11 +114,18 @@ def com_collect_review_data(pBaseMonth):
 
     daytype_cur = sub_daytype_average(cur_days, daytype_keys)
     weather = com_collect_weather(month_start, month_end, cur_days, prev_start, prev_end, prev_days)
-    dekads = sub_dekad_pairs(month_start, cur_days, prev_start, prev_days, forecast_by_day)
+    dekads = sub_dekad_pairs(month_start, month_end, cur_days, prev_days, forecast_by_day)
+    totals_cur = sub_totals(cur_days)
+    totals_prev = sub_totals(prev_days)
 
     return {
         'month': month_start,
         'prev_month': prev_start,
+        'cutoff': month_end,
+        'prev_cutoff': prev_end,
+        # 速報（締め日が月末より前）のときだけ、月末の見込み。普通のレポートでは None
+        'preliminary': com_preliminary_outlook(
+            month_start, month_end, prev_start, totals_cur['total'], totals_prev['total']),
         'cur_days': cur_days,
         'prev_days': prev_days,
         'dekads': dekads,
@@ -121,12 +136,12 @@ def com_collect_review_data(pBaseMonth):
             'prev': sub_daytype_average(prev_days, daytype_keys),
         },
         'periods': sub_periods(month_start, month_end, cur_days, daytype_cur),
-        'segments': sub_segments(month_start, cur_days, prev_days),
+        'segments': sub_segments(month_start, month_end, cur_days, prev_days),
         # 天候は report_weather が集計する（営業時間内の雨、時間帯別、強風・猛暑・冬日・雪）
         'weather': weather,
         'totals': {
-            'cur': sub_totals(cur_days),
-            'prev': sub_totals(prev_days),
+            'cur': totals_cur,
+            'prev': totals_prev,
             'forecast': round(forecast_total),
         },
     }
@@ -138,6 +153,89 @@ def com_collect_review_data(pBaseMonth):
 
 def sub_month_end(pMonthStart):
     return pMonthStart.replace(day=calendar.monthrange(pMonthStart.year, pMonthStart.month)[1])
+
+
+def com_cutoff_day(pMonthStart):
+    """
+    レビューの締め日。当月の来場者データ(ta215)がある最後の日。
+
+    月末までそろっていれば月末で、普通のレポートになる。データが1日も無い月は
+    月末とする（比べる相手を切り詰めても意味が無く、490 の警告で止める前提）。
+    途中の欠けた日は見ない（休業日は行が無いこともある）。490 の警告と同じ判定
+    """
+    month_end = sub_month_end(pMonthStart)
+    last = Ta215Attnd.objects.filter(
+        business_day__range=[pMonthStart, month_end],
+    ).order_by('-business_day').values_list('business_day', flat=True).first()
+    return last or month_end
+
+
+def com_same_day(pMonthStart, pDay):
+    """
+    前年同月の、締め日と同じ日付。2/29 のように前年に無い日は、その月の末日。
+
+    締め日が月末なら前年も月末（2/28 で締まった月を、前年 2/29 の手前で切らない）
+    """
+    if pDay == sub_month_end(pDay.replace(day=1)):
+        return sub_month_end(pMonthStart)
+    return pMonthStart.replace(day=min(pDay.day, sub_month_end(pMonthStart).day))
+
+
+def com_period_label(pStart, pEnd):
+    """集計の期間。月の全体なら「2025年11月」、締め日までなら「2025年11月1日〜27日」"""
+    if pEnd == sub_month_end(pStart):
+        return f'{pStart:%Y年%m月}'
+    return f'{pStart:%Y年%m月}{pStart.day}日〜{pEnd.day}日'
+
+
+def com_preliminary_outlook(pMonthStart, pCutoff, pPrevStart, pActual, pPrevSame):
+    """
+    速報の月末の見込み。締め日が月末なら（普通のレポート）None。
+    計算はすべてここで行い、LLM には書き写させるだけにする。
+
+    pActual / pPrevSame は締め日までの当月の実績と、前年の同じ期間の実績（総来場者）。
+    残りの日数は暦日（休業日も含む）。予測も日別に暦日の分を持つので、1日あたりの
+    数は同じ母数で比べられる。残りの日に予測の無い日が1日でもあれば、予測を使う
+    項目（残りの予測・着地見込み）は出さない。部分の合計を見込みとして読ませない
+    （旬の予測と同じ扱い）。前年並みに必要な数は予測に頼らないので、常に出す
+    """
+    month_end = sub_month_end(pMonthStart)
+    if pCutoff >= month_end:
+        return None
+    remaining_start = pCutoff + timedelta(days=1)
+    remaining_days = (month_end - pCutoff).days
+    actual = pActual
+
+    prev_rows = sub_daily_attendance(pPrevStart, sub_month_end(pPrevStart))
+    prev_month_total = sum(r['total'] for r in prev_rows) if prev_rows else None
+
+    needed = None
+    if prev_month_total is not None:
+        needed = max(prev_month_total - actual, 0)
+
+    forecast = sub_forecast_by_day(remaining_start, month_end)
+    remaining_forecast = round(sum(forecast.values())) if len(forecast) == remaining_days else None
+    landing = actual + remaining_forecast if remaining_forecast is not None else None
+
+    return {
+        'start': pMonthStart,
+        'cutoff': pCutoff,
+        'month_end': month_end,
+        'days': (pCutoff - pMonthStart).days + 1,
+        'remaining_start': remaining_start,
+        'remaining_days': remaining_days,
+        'actual': actual,
+        'prev_same': pPrevSame,
+        'prev_month': pPrevStart,
+        'prev_month_total': prev_month_total,
+        # 締め日までで前年の月全体を超えていれば 0（「もう届いている」）
+        'needed': needed,
+        'needed_per_day': round(needed / remaining_days) if needed is not None else None,
+        'remaining_forecast': remaining_forecast,
+        'remaining_forecast_per_day': (round(remaining_forecast / remaining_days)
+                                       if remaining_forecast is not None else None),
+        'landing': landing,
+    }
 
 
 def sub_daily_attendance(pStart, pEnd):
@@ -243,10 +341,14 @@ def sub_forecast_by_day(pStart, pEnd):
     }
 
 
-def sub_dekad_pairs(pCurStart, pCurDays, pPrevStart, pPrevDays, pForecast):
+def sub_dekad_pairs(pCurStart, pCutoff, pCurDays, pPrevDays, pForecast):
     """
     旬別の実績・予測・前年。予測は日別の合計で、その旬に予測の無い日があれば
     出さない（部分の合計を旬の予測として読ませない）。
+
+    速報では、締め日より後の旬は出さず、締め日を含む旬は締め日までにする
+    （「下旬 11/21〜11/25」）。前年・予測も締め日までしか集計していないので、
+    同じ日付の範囲で比べることになる。
 
     旬は両年で曜日の構成が変わるので、土日祝の日数を両年分添える。下旬は
     月によって8〜11日と長さが変わるので、旬どうしを比べられるよう1日平均も出す。
@@ -279,6 +381,10 @@ def sub_dekad_pairs(pCurStart, pCurDays, pPrevStart, pPrevDays, pForecast):
     dekads = []
     for no in (1, 2, 3):
         d_start, d_end = sub_dekad_range(pCurStart, no)
+        if d_start > pCutoff:
+            break
+        full_end = d_end
+        d_end = min(d_end, pCutoff)
         days = (d_end - d_start).days + 1
         forecast = round(fc[no]) if fc_days.get(no) == days else None
         cur_total = cur.get(no)
@@ -286,6 +392,7 @@ def sub_dekad_pairs(pCurStart, pCurDays, pPrevStart, pPrevDays, pForecast):
         dekads.append({
             'no': no, 'name': DEKAD_NAMES[no], 'start': d_start, 'end': d_end,
             'days': days,
+            'partial': d_end < full_end,    # 締め日で切った旬
             'cur': cur_total, 'prev': prev.get(no),
             'cur_avg': round(cur_total / days) if cur_total is not None else None,
             'cur_weekday_avg': sub_avg_total([r for r in open_rows if not sub_is_off_day(r)]),
@@ -502,24 +609,31 @@ def sub_holiday2_runs(pMonthStart, pMonthEnd):
     return [r for r in runs if r['start'] <= pMonthEnd and r['end'] >= pMonthStart]
 
 
-def sub_segments(pMonthStart, pCurDays, pPrevDays):
+def sub_segments(pMonthStart, pCutoff, pCurDays, pPrevDays):
     """
     客層（来場回数）。当月・前年同月と、直近6か月のメンバーの前年同月比。
 
     月合計を順に並べても季節の波しか見えないため、各月を前年同月と比べた
     率で渡す。「マイナスが何か月続いているか」がそのまま読める。
     人数（アクティブ会員数）はこのシステムのデータでは分からないので扱わない。
+    速報では、当月の分だけ両年とも締め日までで比べる（途中の月を前年の月全体と
+    比べると、それだけで「マイナス」に数えてしまう）
     """
-    def monthly_member(pMonth):
-        end = sub_month_end(pMonth)
+    def monthly_member(pMonth, pEnd=None):
+        end = pEnd or sub_month_end(pMonth)
         return Ta215Attnd.objects.filter(business_day__range=[pMonth, end]).aggregate(
             m=Sum('member'))['m'] or 0
 
     trend = []
     for i in range(SEGMENT_TREND_MONTHS - 1, -1, -1):
         m = pMonthStart - relativedelta(months=i)
-        cur = monthly_member(m)
-        prev = monthly_member(m - relativedelta(years=1))
+        prev_m = m - relativedelta(years=1)
+        if i == 0:
+            cur = monthly_member(m, pCutoff)
+            prev = monthly_member(prev_m, com_same_day(prev_m, pCutoff))
+        else:
+            cur = monthly_member(m)
+            prev = monthly_member(prev_m)
         pct = round((cur / prev - 1) * 100) if prev else None
         trend.append({'month': m, 'pct': pct})
 
@@ -561,16 +675,18 @@ def com_render_attendance_block(pData):
     まとまりで語らない。日付が要るのは休業・特別営業の日だけなので、
     それだけを別に並べる。
     """
-    pym = pData['prev_month'].strftime('%Y年%m月')
-    lines = [f'■ 旬別合計（上旬 1〜10日・中旬 11〜20日・下旬 21日〜末日。'
-             f'当月の実績 / 1日平均 / 平日平均（祝日を除く） / 土日祝平均 / 予測 / 予測比 / {pym} / 前年比。'
-             f'土日祝の日数は旬によって両年で違う。平日・土日祝の平均は休業日を除く）']
+    pym = com_prev_label(pData)
+    lines = sub_preliminary_lines(pData)
+    lines.append(f'■ 旬別合計（上旬 1〜10日・中旬 11〜20日・下旬 21日〜末日。'
+                 f'当月の実績 / 1日平均 / 平日平均（祝日を除く） / 土日祝平均 / 予測 / 予測比 / {pym} / 前年比。'
+                 f'土日祝の日数は旬によって両年で違う。平日・土日祝の平均は休業日を除く）')
     for w in pData['dekads']:
         # 土日祝の日数は、当月と前年を並べて差と向きを付ける。離れた位置に書くと、
         # 多い・少ないを逆に読むモデルがあった（github #38。06 の上旬 2日・前年 3日を
         # 4件中4件で取り違えた）
         lines.append(
-            f"{w['name']} ({w['start']:%m/%d}〜{w['end']:%m/%d}、{w['days']}日・"
+            f"{w['name']}{'（締め日まで）' if w['partial'] else ''} "
+            f"({w['start']:%m/%d}〜{w['end']:%m/%d}、{w['days']}日・"
             f"土日祝 {w['cur_off']}日（前年 {w['prev_off']}日、{sub_count_diff(w['cur_off'], w['prev_off'])}）) "
             f"実績 {sub_fmt(w['cur'])} / 1日平均 {sub_fmt(w['cur_avg'])}"
             f" / 平日平均 {sub_fmt(w['cur_weekday_avg'])} / 土日祝平均 {sub_fmt(w['cur_off_avg'])}"
@@ -674,10 +790,8 @@ def com_render_headline_table(pData):
     """
     c = pData['totals']['cur']
     p = pData['totals']['prev']
-    pym = pData['prev_month'].strftime('%Y年%m月')
-
-    def yoy(pCur, pPrev):
-        return f"{(pCur / pPrev - 1) * 100:+.1f}%" if pPrev else '—'
+    pym = com_prev_label(pData)
+    yoy = sub_yoy_text
 
     rows = [
         ('総来場者', c['total'], p['total'], pData['totals']['forecast']),
@@ -687,10 +801,144 @@ def com_render_headline_table(pData):
         ('昼', c['afternoon'], p['afternoon'], None),
         ('夜', c['night'], p['night'], None),
     ]
-    lines = [f'| 項目 | 当月 | {pym} | 前年比 | 当月予測 |',
+    # 速報では当月・予測の列にも期間を出す。前年の列（締め日までの範囲）と並べて
+    # 同じ日付の範囲どうしの比較だと読めるように
+    cur_label, fc_label = '当月', '当月予測'
+    if pData['preliminary']:
+        cur_label = f"当月（{pData['month']:%m/%d}〜{pData['cutoff']:%m/%d}）"
+        fc_label = '予測（同じ期間）'
+    lines = [f'| 項目 | {cur_label} | {pym} | 前年比 | {fc_label} |',
              '| :--- | ---: | ---: | ---: | ---: |']
     for name, cur, prev, fc in rows:
         lines.append(f'| {name} | {cur} | {prev} | {yoy(cur, prev)} | {sub_fmt(fc)} |')
+    return '\n'.join(lines)
+
+
+def sub_yoy_text(pCur, pPrev):
+    """数値表の前年比。小数1桁・符号付き。前年が無ければ —"""
+    return f"{(pCur / pPrev - 1) * 100:+.1f}%" if pPrev and pCur is not None else '—'
+
+
+def com_prev_label(pData):
+    """前年の列の名前。速報なら締め日までの範囲（「2025年11月1日〜27日」）"""
+    return com_period_label(pData['prev_month'], pData['prev_cutoff'])
+
+
+# ----------------------------------------------------------------------
+# 速報（github #47）
+#
+# 締め日までの実績を同じ期間の前年・予測と比べたうえで、月末に前年並みへ届くかの
+# 材料を置く。計算はコードが行い、LLM には「必要な1日あたり」と「予測の1日あたり」を
+# 比べて届きそうかを述べさせるだけにする（断定させない）
+# ----------------------------------------------------------------------
+
+def com_preliminary_notice(pPre):
+    """
+    速報のときだけ、レポートの冒頭に置く一文（Markdown）。普通のレポートでは空。
+
+    LLM には書かせない。期間の日付を書き違えると、速報であること自体が読み違えられる
+    """
+    if not pPre:
+        return ''
+    return (f"> **速報**: {pPre['start']:%Y年%m月}{pPre['start'].day}日〜{pPre['cutoff'].day}日"
+            f"（{pPre['days']}日分。月末は{pPre['month_end'].day}日）のデータで作成しています。"
+            f"前年・予測も同じ期間で比べています。月が締まった後に作り直すと、月全体のレポートになります。")
+
+
+def com_preliminary_note(pPre):
+    """実行の記録(tz310)の備考。410 の履歴で速報だと分かるように。普通のレポートでは空"""
+    if not pPre:
+        return ''
+    return f"速報（{pPre['start']:%m/%d}〜{pPre['cutoff']:%m/%d}）"
+
+
+def com_preliminary_rule(pPre, pWhere, number, pTablePlaced=True):
+    """
+    速報のときだけ、まとめの指示の最後に足す1項（先頭に改行付き）。普通のレポートでは空。
+
+    pWhere は見込みを書かせる場所（「総括」の見出し、軽量版では最初の見出し）。
+    月末の見込みのどの行があるかで書かせ方を変える。予測が無いのに「届きそうか」を
+    聞くと、必要な数だけを見て想像で結論を書く。
+    pTablePlaced は見込みの表をシステムが置くか（多段版は置く。軽量版は表を置く
+    仕組みが無い）
+    """
+    if not pPre:
+        return ''
+    lines = [f'\n{number}. これは月の途中（{pPre["start"]:%m/%d}〜{pPre["cutoff"]:%m/%d}、{pPre["days"]}日分）の速報です。'
+             '月全体の結論（「今月は減少した」など）を書かないでください。'
+             '前年比・予測比は「締め日までの期間では」のように、期間を付けて述べてください。']
+    if pPre['needed'] == 0:
+        lines.append(f'   {pWhere}では、締め日までで前年同月の月全体に届いていることを1文で述べてください。')
+    elif pPre['needed'] is None:
+        lines.append(f'   前年同月の実績が無いため、{pWhere}で月末の見込みには触れないでください。')
+    elif pPre['remaining_forecast'] is None:
+        lines.append(f'   {pWhere}では、月末の見込みにある「前年並みに必要な残りの来場」の1日あたりの数を1文で示してください。'
+                     '残りの日数の予測が無いため、届きそうかどうかは述べないでください。')
+    else:
+        lines.append(f'   {pWhere}の最後に、月末の見込みにある「前年並みに必要な残りの来場」の1日あたりの数と、'
+                     '「残りの日数の予測」の1日あたりの数を比べて、前年並みに届きそうかを1〜2文で述べてください。'
+                     '「届く見込み」「届かない見込み」程度にとどめ、断定しないでください。')
+    lines.append('   数値は月末の見込みにある値をそのまま使ってください。'
+                 + ('月末の見込みの表はシステムが置くので、自分で作らないでください。' if pTablePlaced else ''))
+    return '\n'.join(lines)
+
+
+def sub_preliminary_lines(pData):
+    """段1の材料の頭に置く、速報の断り。普通のレポートでは空"""
+    pre = pData['preliminary']
+    if not pre:
+        return []
+    return [f"※ 速報: 当月のデータは {pre['start']:%m/%d}〜{pre['cutoff']:%m/%d}（{pre['days']}日分）まで。"
+            f"前年・予測もこの日付の範囲で集計している。月全体の結果ではない。", '']
+
+
+def sub_outlook_rows(pPre):
+    """
+    月末の見込みの行。(項目, 来場者数, 補足)。材料の文と表の両方がこれを使う。
+
+    予測を使う行は、残りの日の予測がそろっているときだけ出す（com_preliminary_outlook）
+    """
+    rest = (f"{pPre['remaining_start']:%m/%d}〜{pPre['month_end']:%m/%d}、"
+            f"{pPre['remaining_days']}日")
+    prev_ym = f"{pPre['prev_month']:%Y年%m月}"
+    rows = [(f"締め日までの実績（{pPre['start']:%m/%d}〜{pPre['cutoff']:%m/%d}）", pPre['actual'],
+             f"前年の同じ期間 {pPre['prev_same']}（前年比 {sub_yoy_text(pPre['actual'], pPre['prev_same'])}）")]
+    if pPre['prev_month_total'] is not None:
+        rows.append((f'{prev_ym}の月全体', pPre['prev_month_total'], ''))
+        if pPre['needed'] == 0:
+            rows.append((f'前年並みに必要な残りの来場（{rest}）', 0,
+                         f'締め日までで{prev_ym}の月全体に届いている'))
+        else:
+            rows.append((f'前年並みに必要な残りの来場（{rest}）', pPre['needed'],
+                         f"1日あたり {pPre['needed_per_day']}"))
+    if pPre['remaining_forecast'] is not None:
+        rows.append((f'残りの日数の予測（{rest}）', pPre['remaining_forecast'],
+                     f"1日あたり {pPre['remaining_forecast_per_day']}"))
+        rows.append(('着地見込み（締め日までの実績＋残りの予測）', pPre['landing'],
+                     (f"{prev_ym}の月全体と比べて {sub_yoy_text(pPre['landing'], pPre['prev_month_total'])}"
+                      if pPre['prev_month_total'] else '')))
+    return rows
+
+
+def com_render_outlook_block(pPre):
+    """まとめの段に渡す月末の見込み（文）。普通のレポートでは空"""
+    if not pPre:
+        return ''
+    lines = ['■ 月末の見込み（速報。計算済みの値）']
+    for name, value, note in sub_outlook_rows(pPre):
+        lines.append(f"{name}: {value}" + (f"（{note}）" if note else ''))
+    return '\n'.join(lines)
+
+
+def com_render_outlook_table(pPre):
+    """「総括」の下に置く月末の見込みの表。普通のレポートでは空"""
+    if not pPre:
+        return ''
+    lines = ['*月末の見込み（速報。残りの日数は休業日を含む暦日。予測は先行予測の日別値の合計）*', '',
+             '| 項目 | 来場者数 | 補足 |',
+             '| :--- | ---: | :--- |']
+    for name, value, note in sub_outlook_rows(pPre):
+        lines.append(f'| {name} | {value} | {note} |')
     return '\n'.join(lines)
 
 

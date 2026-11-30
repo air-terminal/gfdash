@@ -12,6 +12,10 @@ from django.db.models import Avg, Sum
 from ..models import Ta215Attnd, Tz101WeatherReport, Tz301AttendanceForecast, Tz305MonthlyRemark
 from .com_remark import com_build_remark_section
 from .report_common import com_build_common_header, com_generate_single
+from .report_data import (
+    com_cutoff_day, com_preliminary_note, com_preliminary_notice, com_preliminary_outlook,
+    com_preliminary_rule, com_render_outlook_block, com_same_day,
+)
 
 ENGINE_NAME = 'single'
 
@@ -22,15 +26,19 @@ ENGINE_NAME = 'single'
 #         用語の統一（画面・docs も同時に変えた）。プロンプトに渡る文言が
 #         変わるので、公開済みの v1.0.0 と区別できるよう版を上げる
 # v1.0.2: 共通の前置きに「出力は日本語で書いてください」を足した（github #41）
-PROMPT_VERSION = 'v1.0.2'
+# v1.1.0: 月の途中で作ると「速報」にする（github #47）。当月・前年・予測・天候を
+#         締め日までの同じ日付の範囲で集計し、月末の見込みを渡して、月全体の結論を
+#         書かせない。月末までそろった月の材料と指示は変わらない
+PROMPT_VERSION = 'v1.1.0'
 
 
 def com_build_context(pMode, pBaseMonth, pCustomText):
     ym_str = pBaseMonth.strftime('%Y-%m')
     target_start = pBaseMonth
-    target_end = pBaseMonth + relativedelta(months=1) - relativedelta(days=1)
+    # 速報なら締め日まで。前年も同じ日付まで（多段版と同じ締め方。report_data）
+    target_end = com_cutoff_day(pBaseMonth)
     prev_start = pBaseMonth - relativedelta(years=1)
-    prev_end = prev_start + relativedelta(months=1) - relativedelta(days=1)
+    prev_end = com_same_day(prev_start, target_end)
 
     def get_attnd_stats(start_d, end_d):
         aggs = Ta215Attnd.objects.filter(business_day__range=[start_d, end_d]).aggregate(
@@ -71,6 +79,17 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
 
     header = com_build_common_header(pCustomText)
 
+    # 速報（github #47）。月末までそろった月では、どれも空で、文面は v1.0.2 と同じになる
+    pre = com_preliminary_outlook(target_start, target_end, prev_start, act['total'], prev['total'])
+    period = ''
+    outlook = ''
+    if pre:
+        ym_str += f"（速報: {pre['start']:%m/%d}〜{pre['cutoff']:%m/%d}、{pre['days']}日分）"
+        period = (f"[期間] 当月・前年同月・予測とも {pre['start']:%m/%d}〜{pre['cutoff']:%m/%d} の同じ期間で"
+                  "集計しています。月全体の結果ではありません。\n")
+        outlook = '\n' + com_render_outlook_block(pre) + '\n'
+    rule = com_preliminary_rule(pre, '「予測と実績・前年比較」', number=4, pTablePlaced=False)
+
     body = f"""以下の【提供データ】のみを使用して、{ym_str}の「月次レビューレポート」を作成してください。
 
 【出力の形】
@@ -79,10 +98,10 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
    - 「予測と実績・前年比較」
    - 「時間帯別の動向」
    - 「天候の影響考察」
-3. 好調・不調にかかわらず、事実の分析と総括にとどめてください。
+3. 好調・不調にかかわらず、事実の分析と総括にとどめてください。{rule}
 
 【提供データ】
-■ 1. 全体・属性別 来場者数
+{period}■ 1. 全体・属性別 来場者数
 [当月実績] 総来場者: {act['total']}人 (メンバー: {act['member']}人 / ビジター: {act['visitor']}人)
 [前年同月] 総来場者: {prev['total']}人 (メンバー: {prev['member']}人 / ビジター: {prev['visitor']}人)
 [当月予測] 総来場者: {round(fcst_total)}人
@@ -94,7 +113,7 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
 ■ 3. 天候情報
 [当月実績] 平均最高気温: {wea_act['avg_max']}℃ / 降水指標(最大雨量合計): {wea_act['total_rain']}mm
 [前年同月] 平均最高気温: {wea_prev['avg_max']}℃ / 降水指標(最大雨量合計): {wea_prev['total_rain']}mm
-"""
+{outlook}"""
 
     # 運営者の所見。対象月のレビュー所見を、確定済みのものだけ差し込む
     remark_section, remark_snapshot = com_build_remark_section(
@@ -103,6 +122,9 @@ def com_build_context(pMode, pBaseMonth, pCustomText):
     return {
         'prompts': [{'name': 'main', 'text': header + '\n\n' + body + remark_section}],
         'remark_snapshot': remark_snapshot,
+        # 速報の断りと、実行の記録の備考（run_llm_analysis がレポートの冒頭と tz310 に置く）
+        'preface': com_preliminary_notice(pre),
+        'note': com_preliminary_note(pre),
     }
 
 

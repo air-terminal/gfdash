@@ -30,7 +30,32 @@ import json
 # v0.2.0: 所見による補正、学習期間の指定、乱数の固定
 # v1.0.0: 過去の月の打ち直し（履歴だけを残し最新予測を触らない）まで揃い、
 #         AI機能のベータ表記を外したので 1.0 とする。補正の仕組みが変われば 1.x で上げる
-SCRIPT_VERSION = "v1.0.0"
+# v1.1.0: 夏の暑さを、最高気温が HOT_THRESHOLD を超えた分でも学習する（github #49）
+SCRIPT_VERSION = "v1.1.0"
+
+# 夏・冬の気温を回帰変数にする月
+SUMMER_MONTHS = [6, 7, 8, 9, 10]
+WINTER_MONTHS = [12, 1, 2]
+
+# 暑さで来場が落ち始める最高気温（github #49）。
+#
+# 夏の気温は「平年との差」の1次の項でも学習しているが、それだけでは
+# 「ある温度までは横ばいで、そこを超えると落ちる」形を表せず、猛暑日の
+# 来場を1割ほど多く見積もっていた。全期間の実績では 33℃ あたりを境に落ちる。
+# 2016〜2026年の夏を打ち直して比べると、閾値 30〜33℃ はほぼ同じ精度で、
+# 32℃ が猛暑日の誤差が最も小さく、全日の誤差もほぼ最良だった。
+HOT_THRESHOLD = 32.0
+
+# 未来の暑さの「平年」を作るのに使う年数。
+#
+# 未来の日の最高気温は分からないため、超過分の変数には学習期間の直近の
+# 同じ月の平均を与える。0 を与えると「暑い日が1日も無い月」として予測する
+# ことになり、平年の予測がかえって多すぎる側に崩れる（打ち直しで確認）。
+# 気象庁の平年値（tz102）は30年平均で、近年の暑さを表さないので使わない。
+HOT_CLIMATE_YEARS = 5
+
+# 気温高め・低めのシナリオでずらす温度
+SCENARIO_TEMP_SHIFT = 2.0
 
 # 予測の上下限を再現可能にするための乱数の種。
 #
@@ -82,6 +107,45 @@ def sub_closure_event_overlap(pEvents, pPlanned, pAfterDay):
                 days.append(day)
                 break
     return days
+
+
+def sub_hot_excess(pTempMax):
+    """最高気温のうち HOT_THRESHOLD を超えた分（超えなければ 0）"""
+    return (pTempMax - HOT_THRESHOLD).clip(lower=0)
+
+
+def sub_hot_climate(pDf, pShift=0.0):
+    """
+    未来の日に与える暑さの超過分の平年値を、月ごとに返す（{月: 値}）。
+
+    学習データの最終日から HOT_CLIMATE_YEARS 年さかのぼった夏の日の平均。
+    pShift は気温高め・低めのシナリオのずらし幅で、日ごとの最高気温を
+    ずらしてから超過分を取る。超過分は閾値で折れるため、平均を先に取って
+    ずらすのとは値が違う。
+    """
+    last = pDf['ds'].max()
+    recent = pDf[(pDf['ds'] > last - pd.DateOffset(years=HOT_CLIMATE_YEARS))
+                 & pDf['ds'].dt.month.isin(SUMMER_MONTHS)]
+    return sub_hot_excess(recent['temp_max'] + pShift).groupby(recent['ds'].dt.month).mean().to_dict()
+
+
+def sub_set_temp_scenario(pFuture, pShift, pClimate, pUseHot):
+    """
+    未来のデータへ、シナリオの気温の変数を入れる。
+
+    平年通りは pShift=0。気温差の変数は季節の月にだけずらし幅を入れ、
+    暑さの超過分は夏の月にその月の平年値（sub_hot_climate）を入れる。
+    """
+    summer = pFuture['ds'].dt.month.isin(SUMMER_MONTHS)
+    winter = pFuture['ds'].dt.month.isin(WINTER_MONTHS)
+    pFuture['summer_temp_diff'] = 0.0
+    pFuture['winter_temp_diff'] = 0.0
+    pFuture.loc[summer, 'summer_temp_diff'] = pShift
+    pFuture.loc[winter, 'winter_temp_diff'] = pShift
+    if pUseHot:
+        pFuture['hot_excess'] = 0.0
+        pFuture.loc[summer, 'hot_excess'] = pFuture.loc[summer, 'ds'].dt.month.map(pClimate).fillna(0.0)
+    return pFuture
 
 
 def sub_apply_closure_factor(pForecastDf, pPlanned, pAdjustment):
@@ -242,11 +306,24 @@ class Command(BaseCommand):
         df['summer_temp_diff'] = 0.0
         df['winter_temp_diff'] = 0.0
         
-        summer_mask = df['ds'].dt.month.isin([6, 7, 8, 9, 10])
-        winter_mask = df['ds'].dt.month.isin([12, 1, 2])
-        
+        summer_mask = df['ds'].dt.month.isin(SUMMER_MONTHS)
+        winter_mask = df['ds'].dt.month.isin(WINTER_MONTHS)
+
         df.loc[summer_mask, 'summer_temp_diff'] = df['temp_max'] - df['norm_max']
         df.loc[winter_mask, 'winter_temp_diff'] = df['temp_min'] - df['norm_min']
+
+        # 夏の暑さの超過分（github #49）。平年との差の1次の項では表せない
+        # 「閾値を超えると落ちる」形を、別の変数で持たせる
+        df['hot_excess'] = 0.0
+        df.loc[summer_mask, 'hot_excess'] = sub_hot_excess(df['temp_max'])
+
+        # 学習期間に閾値を超えた日が1日も無ければ、変数を使わない。
+        # 値がすべて 0 の変数からは効きを学べず、足しても意味が無い。
+        # 夏の実績がまだ無い導入直後の環境や、冷涼な地域で起こる
+        use_hot = bool((df['hot_excess'] > 0).any())
+        if not use_hot:
+            self.stdout.write(
+                f"学習期間に最高気温 {HOT_THRESHOLD:g}℃ を超えた日が無いため、暑さの超過分は使いません")
 
         # ⑥ 時間帯休業フラグを時間帯ごとの 0/1 に分解する
         # temp_closed はビット演算の論理和（1:朝 2:昼 4:夜）であり、
@@ -279,6 +356,8 @@ class Command(BaseCommand):
         m.add_regressor('closed_night')
         m.add_regressor('summer_temp_diff')
         m.add_regressor('winter_temp_diff')
+        if use_hot:
+            m.add_regressor('hot_excess')
         for col in holiday2_cols:
             m.add_regressor(col)
 
@@ -311,35 +390,23 @@ class Command(BaseCommand):
             if col not in future_base.columns:
                 future_base[col] = 0
 
-        f_summer_mask = future_base['ds'].dt.month.isin([6, 7, 8, 9, 10])
-        f_winter_mask = future_base['ds'].dt.month.isin([12, 1, 2])
-
         self.stdout.write("3パターン（平年通り、気温高め、気温低め）のシミュレーションを実行します...")
 
-        # --- パターン1: 平年通り (気温差 = 0) ---
-        future_normal = future_base.copy()
-        future_normal['summer_temp_diff'] = 0.0
-        future_normal['winter_temp_diff'] = 0.0
-        np.random.seed(PREDICT_SEED)
-        forecast_normal = m.predict(future_normal)
+        # 平年通り・気温高め・気温低めの順。気温差の変数はずらし幅そのもの、
+        # 暑さの超過分は日ごとの最高気温をずらしてから取った平年値を与える
+        forecasts = []
+        for shift in (0.0, SCENARIO_TEMP_SHIFT, -SCENARIO_TEMP_SHIFT):
+            climate = sub_hot_climate(df, shift) if use_hot else {}
+            future = sub_set_temp_scenario(future_base.copy(), shift, climate, use_hot)
+            np.random.seed(PREDICT_SEED)
+            forecasts.append(m.predict(future))
+        forecast_normal, forecast_high, forecast_low = forecasts
 
-        # --- パターン2: 気温高め (+2.0度) ---
-        future_high = future_base.copy()
-        future_high['summer_temp_diff'] = 0.0
-        future_high['winter_temp_diff'] = 0.0
-        future_high.loc[f_summer_mask, 'summer_temp_diff'] = 2.0
-        future_high.loc[f_winter_mask, 'winter_temp_diff'] = 2.0
-        np.random.seed(PREDICT_SEED)
-        forecast_high = m.predict(future_high)
-
-        # --- パターン3: 気温低め (-2.0度) ---
-        future_low = future_base.copy()
-        future_low['summer_temp_diff'] = 0.0
-        future_low['winter_temp_diff'] = 0.0
-        future_low.loc[f_summer_mask, 'summer_temp_diff'] = -2.0
-        future_low.loc[f_winter_mask, 'winter_temp_diff'] = -2.0
-        np.random.seed(PREDICT_SEED)
-        forecast_low = m.predict(future_low)
+        if use_hot:
+            climate = sub_hot_climate(df)
+            self.stdout.write(
+                f"暑さの超過分の平年値（最高気温 {HOT_THRESHOLD:g}℃ 超、直近{HOT_CLIMATE_YEARS}年の同月平均）: "
+                + ' / '.join(f"{mo}月 {climate[mo]:.2f}℃" for mo in sorted(climate)))
 
         # --- 計画休業日の補正 ---
         # 事前に分かっている計画休業について、通常営業を前提に出した予測値へ

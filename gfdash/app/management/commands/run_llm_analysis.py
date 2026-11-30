@@ -29,7 +29,9 @@ from app.utils.report_engines import (
 #         プロンプトの版はエンジンごとに持ち、履歴には「エンジン名/版」で残す。
 #         司令塔とエンジンの構造が固まり、AI機能のベータ表記を外したので 1.0 とする。
 #         エンジンの追加（多段版など）は構造を変えないので、以降は 1.x で足す
-SCRIPT_VERSION = "v1.0.0"
+# v1.1.0: エンジンが返す前置き(preface)をレポートの冒頭に、備考(note)を実行の記録に
+#         置く。月の途中で作ったレビューの「速報」の断りに使う（github #47）
+SCRIPT_VERSION = "v1.1.0"
 
 # 段の出力を tz312 に残すときの report_cls。最終レポートの 'review' と
 # 一意制約の中で衝突しないよう、接頭辞で区別する
@@ -175,6 +177,11 @@ class Command(BaseCommand):
             self.stdout.write(f"\n===== プロンプト: {prompt['name']} ({len(prompt['text'])}文字) =====\n")
             self.stdout.write(prompt['text'])
             self.stdout.write("\n")
+        # レポートの冒頭に置く前置きと、実行の記録の備考（速報のときだけ）
+        if pContext.get('preface'):
+            self.stdout.write(f"\n===== レポートの冒頭 =====\n{pContext['preface']}\n")
+        if pContext.get('note'):
+            self.stdout.write(f"\n===== 実行の記録の備考 =====\n{pContext['note']}\n")
         self.stdout.write("\n[DRY-RUN] AIは呼んでいません。履歴も残していません。\n")
 
     def sub_analyze(self, options, run, start_time, engine, context, base_month):
@@ -344,6 +351,11 @@ class Command(BaseCommand):
                 ))
                 return
 
+            # 速報の断り（github #47）。LLM には書かせず、コードが冒頭に置く。
+            # 期間を書き違えると、速報であること自体が読み違えられる
+            if context.get('preface'):
+                report_text = f"{context['preface']}\n\n{report_text}"
+
             # DB保存用のレポート本文末尾に、使用モデルとバージョン情報を追記。
             # プロンプトの版も添える。レポートの良し悪しはプロンプトで決まるため、
             # スクリプトの版だけでは同じ文面で作られたかを見分けられない
@@ -380,6 +392,9 @@ class Command(BaseCommand):
                 # 履歴のメモ。llm_preset は思考ありのまま残るので、まとめを思考なしで
                 # やり直したことはここに書く。無いと「思考ありで作った」と読める
                 note_parts = [run.note]
+                # 速報なら期間を残す。410 の履歴で、月の途中で作ったものだと分かるように
+                if context.get('note'):
+                    note_parts.append(context['note'])
                 if save_stages:
                     note_parts.append(f"中間出力あり({len(result.stage_outputs)}段)")
                 if stats.get('think_fallback'):
