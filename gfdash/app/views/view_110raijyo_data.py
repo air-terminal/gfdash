@@ -12,6 +12,10 @@ from ..models import Tz901ComName
 from ..utils.com_utils import com_get_LabelColor_threshold
 from ..utils.com_utils import com_format_day
 from ..utils.com_utils import com_get_data_period
+from ..utils.com_utils import com_prev_weekday_range
+from ..utils.com_utils import com_prev_weekday_cell
+from ..utils.com_utils import com_is_feb29
+from ..utils.com_utils import com_prev_year_days
 
 import json
 import calendar
@@ -81,6 +85,13 @@ def get_ta215(dictParam):
     #昨年のデータ
     oldTa215 = Ta215Attnd.objects.all().filter(business_day__range=[oldYearParam['from'], oldYearParam['to']]).order_by('business_day')
 
+    #前年同曜日（364日前）の日ごとの日計。表の参考の欄に出す（github issue #32）
+    prevWdFrom, prevWdTo = com_prev_weekday_range(dictParam['from'], dictParam['to'])
+    prevWdValues = {}
+    for prev215 in Ta215Attnd.objects.filter(business_day__range=[prevWdFrom, prevWdTo]):
+        prevWdValues[prev215.business_day] = ((prev215.school_total or 0) + (prev215.member or 0)
+                                              + (prev215.visitor or 0))
+
     #ラベル条件の取得
     tmpLabelThreshold = com_get_LabelColor_threshold()
 
@@ -130,20 +141,21 @@ def get_ta215(dictParam):
         tmpAll = v_school_total + v_member + v_visitor
         tmpSum += tmpAll
 
-        tmpOldDay = tmp215.business_day + relativedelta(years=-1)
-        oldTa215 = Ta215Attnd.objects.all().filter(business_day=tmpOldDay)
-        if oldTa215.count() > 0:
-            o_rec = oldTa215[0]
-            oldAllMorning += o_rec.morning or 0
-            oldAllAfterNoon += o_rec.afternoon or 0
-            oldAllNight += o_rec.night or 0
-            oldAllInternalSchool += o_rec.int_school or 0
-            oldAllExtSchool += o_rec.ext_school or 0
-            oldAllSchool += o_rec.school_total or 0
-            oldAllMember += o_rec.member or 0
-            oldAllVisitor += o_rec.visitor or 0
-            oldAll = (o_rec.school_total or 0) + (o_rec.member or 0) + (o_rec.visitor or 0)
-            oldSum += oldAll
+        # 今年の 2/29 には前年の日が無く、うるう年の翌年の 2/28 には前年の 2/29 も当てる（github issue #55）
+        for tmpOldDay in com_prev_year_days(tmp215.business_day):
+            oldTa215 = Ta215Attnd.objects.all().filter(business_day=tmpOldDay)
+            if oldTa215.count() > 0:
+                o_rec = oldTa215[0]
+                oldAllMorning += o_rec.morning or 0
+                oldAllAfterNoon += o_rec.afternoon or 0
+                oldAllNight += o_rec.night or 0
+                oldAllInternalSchool += o_rec.int_school or 0
+                oldAllExtSchool += o_rec.ext_school or 0
+                oldAllSchool += o_rec.school_total or 0
+                oldAllMember += o_rec.member or 0
+                oldAllVisitor += o_rec.visitor or 0
+                oldAll = (o_rec.school_total or 0) + (o_rec.member or 0) + (o_rec.visitor or 0)
+                oldSum += oldAll
 
         editBusinessDay = format(tmp215.business_day,"%#m/%#d") + weekdayName[tmpDayIndex]
         if tmpDayIndex > 4:
@@ -221,6 +233,7 @@ def get_ta215(dictParam):
                              'member':editMember,
                              'visitor':editVisitor,
                              'all':editAll,
+                             'prevWeekday':com_prev_weekday_cell(tmp215.business_day, prevWdValues),
                              'sum':tmpSum,
                              'oldSum':oldSum,
                              'compSum':tmpSum-oldSum
@@ -245,24 +258,41 @@ def get_ta215(dictParam):
         oldTa215 = Ta215Attnd.objects.all().filter(business_day__range=[tmpOldDay, oldYearParam['to']]).order_by('business_day')
         for tmpOldTa215 in oldTa215:
             tmpChkDay = format(tmpOldTa215.business_day,"%m/%d") 
-            if not tmpChkDay == "02/29":
-                tmpDayIndex = (tmpOldTa215.business_day + relativedelta(years=1)).weekday()
-                editBusinessDay = format(tmpOldTa215.business_day,"%#m/%#d") + weekdayName[tmpDayIndex]
-                if tmpDayIndex > 4:
+            if tmpChkDay == "02/29":
+                # 前年の 2/29 は今年に当たる日が無いので行を作らず、直前の行（今年の 2/28）の
+                # 前年計にまとめる。今年の 2/28 に実績があれば、上で足し込み済み（github issue #55）
+                if format(tmpBusinessDay, "%m/%d") != "02/28":
+                    oldAllMorning += tmpOldTa215.morning or 0
+                    oldAllAfterNoon += tmpOldTa215.afternoon or 0
+                    oldAllNight += tmpOldTa215.night or 0
+                    oldAllInternalSchool += tmpOldTa215.int_school or 0
+                    oldAllExtSchool += tmpOldTa215.ext_school or 0
+                    oldAllSchool += tmpOldTa215.school_total or 0
+                    oldAllMember += tmpOldTa215.member or 0
+                    oldAllVisitor += tmpOldTa215.visitor or 0
+                    oldSum += ((tmpOldTa215.school_total or 0) + (tmpOldTa215.member or 0)
+                               + (tmpOldTa215.visitor or 0))
+                    if i > 0:
+                        tableCtx[i - 1]['oldSum'] = oldSum
+                        tableCtx[i - 1]['compSum'] = tmpSum - oldSum
+                continue
+            tmpDayIndex = (tmpOldTa215.business_day + relativedelta(years=1)).weekday()
+            editBusinessDay = format(tmpOldTa215.business_day,"%#m/%#d") + weekdayName[tmpDayIndex]
+            if tmpDayIndex > 4:
+                editBusinessDay = '<p class="weekend">' + editBusinessDay + '</p>'
+
+            tmpDay = tmpOldTa215.business_day + relativedelta(years=1)
+
+            try:
+                tmpTa220 = Ta220Memo.objects.get(business_day=tmpDay)
+                if tmpTa220.holiday_flg:
                     editBusinessDay = '<p class="weekend">' + editBusinessDay + '</p>'
-
-                tmpDay = tmpOldTa215.business_day + relativedelta(years=1)
-
-                try:
-                    tmpTa220 = Ta220Memo.objects.get(business_day=tmpDay)
-                    if tmpTa220.holiday_flg:
-                        editBusinessDay = '<p class="weekend">' + editBusinessDay + '</p>'
-                except ObjectDoesNotExist:
-                    pass
+            except ObjectDoesNotExist:
+                pass
 
 
-            else:
-                editBusinessDay = ''
+            # この行の今年の日
+            rowDay = tmpOldTa215.business_day + relativedelta(years=1)
 
             o_morning = tmpOldTa215.morning or 0
             o_afternoon = tmpOldTa215.afternoon or 0
@@ -295,6 +325,35 @@ def get_ta215(dictParam):
                                  'member':'',
                                  'visitor':'',
                                  'all':'',
+                                 'prevWeekday':com_prev_weekday_cell(rowDay, prevWdValues),
+                                 'sum':tmpSum,
+                                 'oldSum':oldSum,
+                                 'compSum':tmpSum-oldSum
+                             }})
+            i += 1
+
+        # うるう年の2月は、残りの日の行を前年の日付から作るので 2/29 の行ができない。
+        # 実績が 2/29 に届いていなければ、空の行を足す（github issue #55）
+        lastDay = dictParam['to']
+        if com_is_feb29(lastDay) and tmpBusinessDay < lastDay:
+            tmpDayIndex = lastDay.weekday()
+            editBusinessDay = format(lastDay,"%#m/%#d") + weekdayName[tmpDayIndex]
+            if tmpDayIndex > 4:
+                editBusinessDay = '<p class="weekend">' + editBusinessDay + '</p>'
+            if Ta220Memo.objects.filter(business_day=lastDay, holiday_flg=True).exists():
+                editBusinessDay = '<p class="weekend">' + editBusinessDay + '</p>'
+            tableCtx.update({i: {'business_day':editBusinessDay,
+                                 'morning':'',
+                                 'afternoon':'',
+                                 'day':'',
+                                 'night':'',
+                                 'int_school':'',
+                                 'other':'',
+                                 'school':'',
+                                 'member':'',
+                                 'visitor':'',
+                                 'all':'',
+                                 'prevWeekday':com_prev_weekday_cell(lastDay, prevWdValues),
                                  'sum':tmpSum,
                                  'oldSum':oldSum,
                                  'compSum':tmpSum-oldSum

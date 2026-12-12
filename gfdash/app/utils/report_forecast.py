@@ -25,7 +25,8 @@ ENGINE_NAME = 'forecast'
 #         予測の補正に使った所見の見立てに「予測値に反映済み」を添え、予測値に
 #         掛け直さないよう指示した（#35）
 # v0.3.1: 共通の前置きに「出力は日本語で書いてください」を足した（github #41）
-PROMPT_VERSION = 'v0.3.1'
+# v0.3.2: 共通の前置きに「数値には単位を付けてください」を足した（github #52）
+PROMPT_VERSION = 'v0.3.2'
 
 
 def com_build_context(pMode, pBaseMonth, pCustomText):

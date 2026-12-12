@@ -59,6 +59,11 @@ function sub410_postView(postParam){
             $("#ai_report_review").html(marked.parse(results.reportReview));
         }
         
+        // 本文に日本語以外の文字・語が混ざっていれば、レポートの上で知らせる（github #50）
+        var foreign = results.reportForeign || {};
+        sub410_setForeign('forecast_1m', foreign.forecast_1m);
+        sub410_setForeign('review', foreign.review);
+
         // --- Markdown変換後のテーブル（表）に対するデザイン調整 ---
         // marked.js が作った <table> タグに、Bootstrapの綺麗なデザインクラスを自動付与します
         $("#ai_report_forecast table, #ai_report_review table").addClass("table table-striped table-bordered table-sm").css("margin-top", "10px");
@@ -405,6 +410,19 @@ function sub410_splitDayLabel(pLabel) {
     return m ? [m[1], m[2]] : pLabel;
 }
 
+// 本文に日本語以外の文字・語が混ざっているときの知らせ（github #50）。
+// 見比べで別の実行を開いたときも、開いた本文に合わせて出し直す
+function sub410_setForeign(pCls, pMessage) {
+    var $box = $('#report_foreign_' + pCls);
+    if (!pMessage) {
+        $box.hide().empty();
+        return;
+    }
+    $box.html('<i class="fa fa-exclamation-triangle"></i> ' + sub410_escape(pMessage)
+              + '<br><span style="color: #73879C;">AI が書いた本文に、日本語以外の文字・語が紛れています。'
+              + '字の形が近いものは読み流しやすいので、前後の文を確かめてください。</span>').show();
+}
+
 function sub410_escape(pText) {
     return $('<div>').text(pText === undefined || pText === null ? '' : pText).html();
 }
@@ -570,6 +588,7 @@ function sub410_loadRun(pCls, pRunId) {
         var $target = $(G410_RUN_TARGET[pCls]);
         $target.html(marked.parse(res.reportText));
         $target.find('table').addClass("table table-striped table-bordered table-sm").css("margin-top", "10px");
+        sub410_setForeign(pCls, res.foreign);
         g410Shown[pCls] = pRunId;
         sub410_syncRunBar(pCls);
     });

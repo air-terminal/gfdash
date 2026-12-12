@@ -594,8 +594,9 @@ def com_render_weather_block(pWeather, pPrevLabel):
     prev_dekads = {w['no']: w for w in prev['dekads']}
     for w in cur['dekads']:
         p = prev_dekads.get(w['no'], {})
-        lines.append(f"{w['name']} 当月 {sub_fmt(w['avg_max'], '℃')} / 雨 {w['rain_days']}日 / {sub_fmt(w['total'])}"
-                     f" → 前年 {sub_fmt(p.get('avg_max'), '℃')} / 雨 {sub_fmt(p.get('rain_days'))}日 / {sub_fmt(p.get('total'))}")
+        lines.append(f"{w['name']} 当月 {sub_fmt(w['avg_max'], '℃')} / 雨 {w['rain_days']}日 / {sub_fmt(w['total'], '人')}"
+                     f" → 前年 {sub_fmt(p.get('avg_max'), '℃')} / 雨 {sub_fmt(p.get('rain_days'))}日"
+                     f" / {sub_fmt(p.get('total'), '人')}")
 
     lines.append('')
     lines.append('■ 月の要約（暦日ベース。' + sub_summary_columns_text(pWeather, pym) + '。'

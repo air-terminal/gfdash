@@ -13,9 +13,9 @@ from ..models import Ta215Attnd, Tz305MonthlyRemark
 from ..utils.com_demo_replay import com_demo_replay_enabled, com_load_replay, com_replay_response
 from ..utils.com_llm import com_finish_label, com_get_llm_client
 from ..utils.com_remark import (
-    CONFIDENCE_LEVELS, CONFIDENCE_NAMES, EVENT_TYPE_NAMES,
+    ACK_LABEL, CONFIDENCE_LEVELS, CONFIDENCE_NAMES, EVENT_TYPE_NAMES,
     com_answer_indexes, com_check_against_confirmed, com_check_closures, com_check_events,
-    com_check_weather_ack,
+    com_check_quantity_ack, com_check_weather_ack,
     com_check_grounding, com_check_month_span, com_discard_draft, com_dump_events,
     com_get_draft, com_get_factor_presets, com_get_month_memos, com_get_remark,
     com_is_legacy_draft, com_load_events, com_normalize_events, com_save_draft,
@@ -40,6 +40,9 @@ def get480_main(ctx):
     # 根拠の強さ（gitea issue #53）。並び順は選択肢の順にするため、キーの並びで渡す
     ctx['confidence_names_json'] = json.dumps(
         [[key, CONFIDENCE_NAMES[key]] for key in CONFIDENCE_LEVELS], ensure_ascii=False)
+    # 指摘の承知のチェックボックスの文面（github #54）。確定を止める文と同じ語を使うので、
+    # サーバ側に置いて渡す
+    ctx['ack_label_json'] = json.dumps(ACK_LABEL, ensure_ascii=False)
 
     # デモで「AIで解析」を押したときに再生する記録の月と区分（#43）。画面は、開いて
     # いる月がこれと違えば、その月を開き直してから再生する。見えている所見の本文と、
@@ -198,7 +201,7 @@ def sub480_check(pTargetMonth, pRemarkCls, pDic):
 
         for finding in com_check_grounding(remark.remark_text, events):
             grounding.append({'index': index, 'messages': finding['messages'],
-                              'ack': finding['ack']})
+                              'ackable': finding['ackable'], 'ack': finding['ack']})
         # 数量の無いイベントへの聞き返し（github #45）
         if com_answer_indexes(remark.remark_text, events):
             asks.append(index)
@@ -234,6 +237,8 @@ def sub480_save_events(request, pTargetMonth, pRemarkCls, pDic):
         check_errors, warnings = com_check_events(events)
         # 天候の係数は、承知済みにしないと確定できない（github #44）
         check_errors = check_errors + com_check_weather_ack(events)
+        # 所見に数量の無い係数も同じ（github #53）
+        check_errors = check_errors + com_check_quantity_ack(remark.remark_text, events)
         if check_errors:
             return {'remark_success': False,
                     'err_message': '確定できません。', 'parse_errors': check_errors}

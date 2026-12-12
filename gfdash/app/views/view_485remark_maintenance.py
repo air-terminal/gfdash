@@ -7,13 +7,16 @@ import json
 from ..models import Tz305MonthlyRemark, Tz306MonthlyRemarkDraft
 from ..utils.com_remark import (
     EVENT_TYPE_NAMES, com_check_against_confirmed, com_check_events,
-    com_check_grounding, com_check_month_span, com_dump_events, com_get_draft,
+    com_check_grounding, com_check_quantity_ack, com_check_weather_ack, com_check_month_span, com_dump_events, com_get_draft,
     com_is_legacy_draft, com_load_events, com_normalize_events, com_save_draft,
 )
 
 # 一覧に出す件数の上限。所見は月ごとに最大2件なので、数年分を並べても
 # 読み切れる。それ以上は古すぎて保守の対象にならない。
 LIST_LIMIT = 120
+
+# 承知が要る指摘で確定を止めたときの案内（github #54）。承知のチェックボックスは 480 にある
+ACK_ON_480_MESSAGE = '指摘の承知は「月次所見入力」（480）の画面で行います。480 で同じ月の所見を開いてください。'
 
 STATUS_NAMES = {
     Tz305MonthlyRemark.PARSE_STATUS_NONE: '未解析',
@@ -185,6 +188,13 @@ def sub485_set_status(request, pId, pStatus):
 
     if is_forecast:
         errors, warnings = com_check_events(events)
+        # 天候の係数（#44）と、所見に数量の無い係数（#53）は、承知しないと確定できない。
+        # 480 と同じにする（github #54）。以前はこの画面からだと承知なしで確定できた。
+        # 承知の操作は 480 にしか無いので、止めたときは 480 へ案内する
+        ack_errors = (com_check_weather_ack(events)
+                      + com_check_quantity_ack(remark.remark_text, events))
+        if ack_errors:
+            errors = errors + ack_errors + [ACK_ON_480_MESSAGE]
         if errors:
             return {'maint_success': False,
                     'err_message': '確定できません。', 'detail_errors': errors}

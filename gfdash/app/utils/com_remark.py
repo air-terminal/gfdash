@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from django.utils import timezone
 
 from ..models import Ta220Memo, Tz305MonthlyRemark, Tz306MonthlyRemarkDraft
+from .com_text_check import com_find_foreign_text, com_foreign_text_message
 
 # イベントの種別
 EVENT_TYPE_LEVEL_SHIFT = 'level_shift'   # 恒久的な水準の変化。end_date は省略可
@@ -77,6 +78,11 @@ CONFIDENCE_RECORD = 'record'        # 実績あり（過去の同じ出来事の
 CONFIDENCE_ANNOUNCE = 'announce'    # 告知あり（告知・予約など、来場に効く手立てがある）
 CONFIDENCE_GUESS = 'guess'          # 推測
 CONFIDENCE_LEVELS = (CONFIDENCE_RECORD, CONFIDENCE_ANNOUNCE, CONFIDENCE_GUESS)
+
+# 解析の JSON の項目名と値。根拠の文で指されることがあり、英単語の混入としては数えない（github #50）
+EVENT_SCHEMA_WORDS = frozenset(
+    EVENT_TYPES + CONFIDENCE_LEVELS
+    + ('null', 'true', 'false', 'name', 'type', 'factor', 'rationale', 'events', 'confidence'))
 
 CONFIDENCE_NAMES = {
     CONFIDENCE_RECORD: '実績あり',
@@ -1155,6 +1161,26 @@ WEATHER_MARKERS = (
     r'強風', r'荒天', r'悪天',
 )
 
+# 指摘の承知のチェックボックスの文面（github #54）。どの指摘にも当てはまる言い方にする。
+# 以前は「内容を確認した（所見に根拠は無いが、この見立てでよい）」で、数量の指摘にしか
+# 合わず、天候の指摘でも「根拠は無いが」と読めてしまっていた。何を承知するかは、
+# すぐ上の指摘の文が説明する。画面（customjs_480.js）は API から受け取って表示する
+ACK_LABEL = '指摘を読んだうえで、この内容でよい'
+
+# 指摘の種類（github #54）。画面が承知のチェックボックスを出すかを決めるのに使う
+FINDING_QUANTITY = 'quantity'            # 所見に数量が無い
+FINDING_SAME_DAY = 'same_day'            # 開始日と終了日が同じ（1日だけと書かれていない）
+FINDING_NO_END = 'no_end'                # 終了日が読み取れない
+FINDING_NO_FACTOR = 'no_factor'          # 根拠に「係数を設定しない」とあるのに係数がある
+FINDING_MISMATCH = 'mismatch'            # 根拠の数値と中央の係数が食い違う
+FINDING_WEATHER = 'weather'              # 天候の係数を予測に使う
+FINDING_FOREIGN = 'foreign'              # 名前・根拠に日本語以外の文字・語（github #50）
+FINDING_GUESS_RANGE = 'guess_range'      # 推測なのに係数の幅が 1.00 を含まない
+
+# 承知のチェックボックスを出さない指摘。直せば消え、意図してそのままにする場面が無いもの。
+# 承知できると、直さずにチェックで済ませてしまう
+NO_ACK_FINDINGS = frozenset((FINDING_FOREIGN,))
+
 # 天候の係数の指摘。確定の画面では、承知済みにしないと確定できない（github #44）
 WEATHER_FACTOR_MESSAGE = (
     '天候は予測モデルが気温の回帰変数で扱っています。係数で掛けると、気温の効果を二重に'
@@ -1176,15 +1202,58 @@ def com_check_weather_ack(pEvents):
 
     天候の見込み（猛暑の予報など）は係数ではなく、予測の気温の前提で扱うべきもの。
     警告だけでは読み飛ばされ、係数が予測に入っていた。使う場合は、指摘を読んだうえで
-    「承知済み」にしてから確定する。確定の画面（480）でだけ使い、取り込み（991）の検査には
-    入れない（確定済みの所見を取り込めなくなるため）
+    「承知済み」にしてから確定する。確定の操作（480・485。485 は github #54 から）でだけ使い、
+    取り込み（991）の検査には入れない（確定済みの所見を取り込めなくなるため）
     """
     errors = []
     for index, event in enumerate(pEvents):
         if sub_weather_factor(event) and not event.get('ack'):
             errors.append(
                 f'{index + 1}件目「{event.get("name") or "(名称なし)"}」: 天候の係数を予測に使う設定です。'
-                '記録のみにするか、指摘を読んで「内容を確認した」にチェックを入れてから確定してください。')
+                f'記録のみにするか、指摘を読んで「{ACK_LABEL}」にチェックを入れてから確定してください。')
+    return errors
+
+
+# 数量の無い係数の指摘（github #53）
+NO_QUANTITY_MESSAGE = '係数の根拠になる数量（%・割・倍など）が所見に見当たりません。'
+
+# 聞き返し（#45）に答えて運営者が入れた見立て。根拠がこの語で始まる（customjs_480.js の
+# RMK_ASK_TEMPLATE）。所見に数量が無いのが前提なので、数量の無い係数として指摘しない
+OPERATOR_ESTIMATE_RE = re.compile(r'運営者の見立て')
+
+
+def sub_factor_without_quantity(pEvent, pText):
+    """
+    係数があるのに、その出来事の数量が所見に書かれていないか（github #53）。
+
+    数量は出来事ごとに探す（com_event_has_quantity）。本文全体で探すと、別の出来事の
+    「60%」で数量ありと判定され、数量の無い出来事の係数が素通りしていた。
+    本文が空のとき、運営者の見立てとして入れたときは指摘しない
+    """
+    if not pText or pEvent.get('factor_mid') is None:
+        return False
+    if OPERATOR_ESTIMATE_RE.search(pEvent.get('rationale') or ''):
+        return False
+    return not com_event_has_quantity(pEvent, pText)
+
+
+def com_check_quantity_ack(pRemarkText, pEvents):
+    """
+    所見に数量が無いのに係数を予測に使うイベントで、承知済みになっていないものを、
+    確定できない理由として返す（github #53）。
+
+    解析の直後に推測の係数は外している（#45）が、画面で入れ直した係数や、解析の後始末を
+    すり抜けた係数は残る。注意だけでは読み飛ばされて確定されたため、天候（#44）と
+    同じく「承知済み」にしてから確定させる。確定の操作（480・485）でだけ使う
+    """
+    text = sub_normalize_text(pRemarkText)
+    errors = []
+    for index, event in enumerate(pEvents):
+        if event.get('use_for_forecast') and not event.get('ack') \
+                and sub_factor_without_quantity(event, text):
+            errors.append(
+                f'{index + 1}件目「{event.get("name") or "(名称なし)"}」: {NO_QUANTITY_MESSAGE}'
+                f'記録のみにするか、指摘を読んで「{ACK_LABEL}」にチェックを入れてから確定してください。')
     return errors
 
 
@@ -1215,7 +1284,7 @@ RATIONALE_FACTOR_TOLERANCE = 0.005
 
 
 def sub_check_rationale(pEvent):
-    """根拠の文と係数・用途を突き合わせ、食い違いの指摘を返す"""
+    """根拠の文と係数・用途を突き合わせ、食い違いの指摘を [(種類, 文), ...] で返す"""
     rationale = sub_normalize_text(pEvent.get('rationale'))
     # 天候の判定はイベント名も見る。根拠が空でも「雨による影響」と名付けられる
     name = sub_normalize_text(pEvent.get('name'))
@@ -1224,9 +1293,9 @@ def sub_check_rationale(pEvent):
 
     if rationale and mid is not None \
             and any(re.search(p, rationale) for p in NO_FACTOR_MARKERS):
-        messages.append(
+        messages.append((FINDING_NO_FACTOR,
             '根拠では係数を設定しないとありますが、係数が入っています。'
-            '効かせるなら根拠を直してください。')
+            '効かせるなら根拠を直してください。'))
 
     if rationale and mid is not None:
         candidates = sub_rationale_factors(rationale)
@@ -1241,12 +1310,20 @@ def sub_check_rationale(pEvent):
                 lo - RATIONALE_FACTOR_TOLERANCE <= c <= hi + RATIONALE_FACTOR_TOLERANCE
                 for c in candidates):
             shown = '・'.join(sub_format_factor(c) for c in sorted(set(candidates)))
-            messages.append(
+            messages.append((FINDING_MISMATCH,
                 f'根拠の数値（{shown}）と中央の係数（{sub_format_factor(mid)}）が'
-                '食い違っています。')
+                '食い違っています。'))
 
     if sub_weather_factor(pEvent):
-        messages.append(WEATHER_FACTOR_MESSAGE)
+        messages.append((FINDING_WEATHER, WEATHER_FACTOR_MESSAGE))
+
+    # AI が書いた名前・根拠に、日本語以外の文字・語が紛れていないか（github #50）。
+    # 直せば消える指摘なので、確定は止めない。解析の JSON の項目名や値（「note にした」
+    # 「null とした」）は混入ではないので拾わない
+    foreign = com_find_foreign_text(
+        f"{pEvent.get('name') or ''}\n{pEvent.get('rationale') or ''}", EVENT_SCHEMA_WORDS)
+    if foreign:
+        messages.append((FINDING_FOREIGN, '名前・根拠に' + com_foreign_text_message(foreign)))
 
     # 推測かどうかは、根拠の強さ（gitea issue #53）で選ばれていればそれを、
     # 選ばれていなければ根拠の語で見る。「個別指定」で幅を手で狭めた場合に拾う
@@ -1257,9 +1334,9 @@ def sub_check_rationale(pEvent):
         and any(re.search(p, rationale) for p in GUESS_MARKERS))
     if is_guess and low is not None and high is not None \
             and not (low <= 1.0 <= high):
-        messages.append(
+        messages.append((FINDING_GUESS_RANGE,
             '根拠が推測の場合、係数の幅（下限〜上限）に効果なし（1.00）を'
-            '含めることを勧めます。')
+            '含めることを勧めます。'))
 
     return messages
 
@@ -1323,8 +1400,10 @@ def com_check_grounding(pRemarkText, pEvents):
     """
     イベントの値が所見の本文から導けるかを確かめ、疑わしい点を返す。
 
-    戻り値は [{'index': i, 'messages': [...], 'ack': bool}, ...]。疑いの無い
-    イベントは含めない。確定を止めるためのものではなく、人に見てもらうための材料。
+    戻り値は [{'index': i, 'messages': [...], 'kinds': [...], 'ackable': bool, 'ack': bool}, ...]。
+    疑いの無いイベントは含めない。確定を止めるためのものではなく、人に見てもらうための材料。
+    kinds は messages と同じ順の指摘の種類（FINDING_*）。ackable は承知のチェックボックスを
+    出すか。直せば消える指摘（NO_ACK_FINDINGS）だけのときは出さない（github #54）
 
     承知済み（ack）のイベントも落とさずに返す。落とすと画面が「指摘が無い」のか
     「承知済み」なのか区別できず、承知を取り消す手段が無くなる。指摘として
@@ -1334,7 +1413,6 @@ def com_check_grounding(pRemarkText, pEvents):
 
     # 本文の検査は本文があるときだけ。根拠の検査（sub_check_rationale）は
     # 本文が空でも行う。根拠はイベントごとに書かれ、本文とは別に読まれるため
-    has_quantity = any(re.search(p, text) for p in QUANTITY_PATTERNS)
     date_count = sum(len(re.findall(p, text)) for p in DATE_PATTERNS)
     has_end_marker = any(re.search(p, text) for p in END_MARKERS)
     has_same_day = any(re.search(p, text) for p in SAME_DAY_MARKERS)
@@ -1344,11 +1422,10 @@ def com_check_grounding(pRemarkText, pEvents):
     for index, event in enumerate(pEvents):
         messages = []
 
-        if text and event.get('factor_mid') is not None and not has_quantity:
+        if sub_factor_without_quantity(event, text):
             # 誰が入れた値かはここでは分からない。AIの推測と決めつけると、
             # 人が選び直したあとも「AIが推測した」と出て、文面が事実と食い違う
-            messages.append(
-                '係数の根拠になる数量（%・割・倍など）が所見に見当たりません。')
+            messages.append((FINDING_QUANTITY, NO_QUANTITY_MESSAGE))
 
         start = event.get('start_date')
         end = event.get('end_date')
@@ -1360,18 +1437,22 @@ def com_check_grounding(pRemarkText, pEvents):
                 # 普通は1日だけの出来事（github #43）。どちらでもなければ、終わりが
                 # 読み取れず開始日を複写した疑いが強い
                 if not has_same_day and not sub_single_day_item(text, start):
-                    messages.append(
+                    messages.append((FINDING_SAME_DAY,
                         '開始日と終了日が同じですが、所見に1日だけの出来事とは書かれていません。'
-                        '終わりの時期が読み取れず、開始日を複写した可能性があります。')
+                        '終わりの時期が読み取れず、開始日を複写した可能性があります。'))
             elif date_count < 2 and not has_end_marker:
-                messages.append(
+                messages.append((FINDING_NO_END,
                     '終了日が所見から読み取れません。日付の表現が1つしか無く、'
-                    '終わりを示す語もありません。')
+                    '終わりを示す語もありません。'))
 
         messages.extend(sub_check_rationale(event))
 
         if messages:
-            findings.append({'index': index, 'messages': messages,
+            kinds = [kind for kind, _message in messages]
+            findings.append({'index': index,
+                             'messages': [message for _kind, message in messages],
+                             'kinds': kinds,
+                             'ackable': any(k not in NO_ACK_FINDINGS for k in kinds),
                              'ack': bool(event.get('ack'))})
 
     return findings

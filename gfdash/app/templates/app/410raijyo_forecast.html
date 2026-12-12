@@ -11,6 +11,11 @@
       #ai_report_review p, #ai_report_review ul, #ai_report_review ol {
         margin-left: 1.5em;
       }
+      /* 本文に日本語以外の文字・語が混ざっているときの知らせ（github #50） */
+      .gf_report_foreign_410 {
+        margin: 6px 12px 8px; padding: 6px 10px; font-size: 12px; line-height: 1.6;
+        color: #8a5a00; background-color: #FFF6E0; border-left: 3px solid #E67E22;
+      }
     </style>
 {% endblock stylesheets %}
 
@@ -198,6 +203,7 @@
                     <div id="ai_report_forecast_wrap" class="gf_report_pane_410">
                       <!-- モデルごとの見比べ（github issue #28）。中身は customjs_410.js が描く -->
                       <div class="gf_report_runs" id="report_runs_forecast_1m" style="display: none;"></div>
+                      <div class="gf_report_foreign_410" id="report_foreign_forecast_1m" style="display: none;"></div>
                       <div id="ai_report_forecast" style="font-size: 13px; line-height: 1.6; color: #4B5F71; padding-left: 12px; padding-right: 12px; padding-bottom: 10px;">
                         読み込み中...
                       </div>
@@ -205,6 +211,7 @@
                     <div id="ai_report_review_wrap" class="gf_report_pane_410" style="display: none;">
                       <!-- モデルごとの見比べ（github issue #28）。中身は customjs_410.js が描く -->
                       <div class="gf_report_runs" id="report_runs_review" style="display: none;"></div>
+                      <div class="gf_report_foreign_410" id="report_foreign_review" style="display: none;"></div>
                       <div id="ai_report_review" style="font-size: 13px; line-height: 1.6; color: #4B5F71; padding-left: 12px; padding-right: 12px; padding-bottom: 10px;">
                         読み込み中...
                       </div>

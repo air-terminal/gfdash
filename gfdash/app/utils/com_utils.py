@@ -596,3 +596,62 @@ def com_prev_weekday_days(pFrom, pTo):
         pairs.append((day, day - timedelta(days=PREV_WEEKDAY_DAYS)))
         day += timedelta(days=1)
     return pairs
+
+
+# --------------------------------------------------------------------
+# 月集計の表（110 / 210）の「前年同曜日」の欄（github issue #32）
+#
+# 前年計・前年比は前年同月（日付）のまま残し、その日の 364 日前の値を
+# 日ごとの参考値として横に出す。累計にはしない（上の説明のとおり、364 日分の
+# 合計は前年同月の合計と合わない）。合計の行も空欄にする。
+# --------------------------------------------------------------------
+PREV_WEEKDAY_NAMES = ['㈪', '㈫', '㈬', '㈭', '㈮', '㈯', '㈰']
+
+
+def com_prev_weekday_range(pFrom, pTo):
+    """当月 pFrom〜pTo の各日に対する前年同曜日（364日前）の期間を (from, to) で返す"""
+    delta = timedelta(days=PREV_WEEKDAY_DAYS)
+    return pFrom - delta, pTo - delta
+
+
+def com_prev_weekday_cell(pDay, pValues, pFormat='{}'):
+    """
+    表の「前年同曜日」の欄に入れる HTML。pDay の 364 日前の値を返す。
+    pValues は {前年の日: 値}。pDay が無い行（前年の 2/29 を埋めた行など）や、
+    前年のその日にデータが無い（休業など）ときは空欄にする。
+    比べた前年の日は、カーソルを合わせたときの説明（title）に出す
+    """
+    if pDay is None:
+        return ''
+    prevDay = pDay - timedelta(days=PREV_WEEKDAY_DAYS)
+    value = pValues.get(prevDay)
+    if value is None:
+        return ''
+    title = '前年 ' + format(prevDay, '%Y/%m/%d') + PREV_WEEKDAY_NAMES[prevDay.weekday()]
+    return ('<span class="gf_prev_wd" title="' + title + '">'
+            + pFormat.format(value) + '</span>')
+
+
+# --------------------------------------------------------------------
+# 前年同月（日付）で突き合わせるときの、うるう年の扱い（github issue #55）
+#
+# 前年の日を relativedelta(years=-1) で求めると、2/29 の1年前は 2/28 になり、
+# うるう年の2月は前年の 2/28 を2回数えていた。うるう年の翌年は、前年の 2/29 に
+# 当たる今年の日が無い。
+#
+# - 今年の 2/29: 前年に当たる日は無い
+# - うるう年の翌年の 2/28: 前年の 2/28 と 2/29 をまとめて当てる。月末の前年計が
+#   前年2月の全日数の合計になり、年間の表（115 / 215）の前年の月の合計と合う
+# --------------------------------------------------------------------
+def com_is_feb29(pDay):
+    return pDay.month == 2 and pDay.day == 29
+
+
+def com_prev_year_days(pDay):
+    """今年の日 pDay に当てる前年の日の一覧"""
+    if com_is_feb29(pDay):
+        return []
+    prev = pDay.replace(year=pDay.year - 1)
+    if pDay.month == 2 and pDay.day == 28 and calendar.isleap(pDay.year - 1):
+        return [prev, prev + timedelta(days=1)]
+    return [prev]

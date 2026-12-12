@@ -1,4 +1,5 @@
 var GfTable = null;
+var SCREEN_110 = '110';
 
 
 function initFor110(){
@@ -233,28 +234,33 @@ function sub110_drawTable(jsonData){
         'scrollX'     :false, // 横スクロールを無効化（1つのテーブルとして扱う）
         'destroy'     :true,
         'columns'     :[
-            {data:"business_day", width: "8.4%"}, // 日付
-            {data:"morning", width: "7.1%"},
-            {data:"afternoon", width: "7.1%"},
-            {data:"day", width: "7.1%"},
-            {data:"night", width: "7.1%"},
-            {data:"int_school", width: "7.1%"},
-            {data:"other", width: "7.1%"},
-            {data:"school", width: "7.1%"},
-            {data:"member", width: "7.1%"},
-            {data:"visitor", width: "7.1%"},
-            {data:"all", width: "7.1%"},
-            {data:"sum", width: "7.1%"},
-            {data:"oldSum", width: "7.1%"},
-            {data:"compSum", width: "7.2%"}
+            {data:"business_day", width: "7.6%"}, // 日付
+            {data:"morning", width: "6.6%"},
+            {data:"afternoon", width: "6.6%"},
+            {data:"day", width: "6.6%"},
+            {data:"night", width: "6.6%"},
+            {data:"int_school", width: "6.6%"},
+            {data:"other", width: "6.6%"},
+            {data:"school", width: "6.6%"},
+            {data:"member", width: "6.6%"},
+            {data:"visitor", width: "6.6%"},
+            {data:"all", width: "6.6%"},
+            {data:"prevWeekday", name:"prevWeekday", className:"gf_col_prevwd", width: "6.6%"}, // 前年同曜日（参考）
+            {data:"sum", width: "6.6%"},
+            {data:"oldSum", width: "6.6%"},
+            {data:"compSum", width: "6.6%"}
         ]
     });
+
+    // iPad 縦向きでは、表示の設定でオンにしたときだけ前年同曜日の列を出す
+    com_applyPrevWeekdayColumn(GfTable, SCREEN_110);
 
     // 描画直後に再度列幅を調整（ブラウザのレンダリング完了を待つ）
     setTimeout(function(){
         GfTable.columns.adjust();
     }, 50);
 }
+
 
 
 function init_daterangepicker_single_call_gf() {
@@ -324,5 +330,13 @@ function btnNextMonth(){
 // 初期処理
 $(document).ready(function() {
     initFor110();
+    // 表示の設定（github issue #32）。メニューで切り替えたら列の出し方を合わせ直す
+    com_bindPrevWeekdayMenu(SCREEN_110, function() {
+        com_applyPrevWeekdayColumn(GfTable, SCREEN_110);
+    });
+    // 縦横を切り替えたら、前年同曜日の列の出し方を合わせ直す
+    com_watchPortraitTablet(function() {
+        com_applyPrevWeekdayColumn(GfTable, SCREEN_110);
+    });
 });
 

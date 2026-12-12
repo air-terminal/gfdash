@@ -1,4 +1,5 @@
 var GfTable = null;
+var SCREEN_210 = '210';
 
 
 function initFor210(){
@@ -377,8 +378,8 @@ function sub210_postView(initParam){
 function sub210_drawTable(jsonData){
 
     var tmpColums = [];
-    // 10列共通の幅設定（合計100%）
-    var colWidths = ["10%", "10%", "9%", "9%", "9%", "9%", "11%", "11%", "11%", "11%"];
+    // 11列共通の幅設定（合計100%）。7列目は前年同曜日（参考。github issue #32）
+    var colWidths = ["9%", "9%", "8%", "8%", "8%", "8%", "10%", "10%", "10%", "10%", "10%"];
 
     switch(sub210_getTableOption()){
         case 'op_nyukin':
@@ -394,9 +395,10 @@ function sub210_drawTable(jsonData){
                 {data:"kaihi",        width: colWidths[4]},
                 {data:"nyukin",       width: colWidths[5]},
                 {data:"all",          width: colWidths[6]},
-                {data:"sum",          width: colWidths[7]},
-                {data:"oldSum",       width: colWidths[8]},
-                {data:"compSum",      width: colWidths[9]}
+                {data:"prevWeekday",  width: colWidths[7], name:"prevWeekday", className:"gf_col_prevwd"},
+                {data:"sum",          width: colWidths[8]},
+                {data:"oldSum",       width: colWidths[9]},
+                {data:"compSum",      width: colWidths[10]}
             ];
             break;
         case 'op_sonota':
@@ -412,9 +414,10 @@ function sub210_drawTable(jsonData){
                 {data:"ken",          width: colWidths[4]},
                 {data:"line",         width: colWidths[5]},
                 {data:"all",          width: colWidths[6]},
-                {data:"sum",          width: colWidths[7]},
-                {data:"oldSum",       width: colWidths[8]},
-                {data:"compSum",      width: colWidths[9]}
+                {data:"prevWeekday",  width: colWidths[7], name:"prevWeekday", className:"gf_col_prevwd"},
+                {data:"sum",          width: colWidths[8]},
+                {data:"oldSum",       width: colWidths[9]},
+                {data:"compSum",      width: colWidths[10]}
             ];
             break;
         default:
@@ -430,9 +433,10 @@ function sub210_drawTable(jsonData){
                 {data:"school",       width: colWidths[4]},
                 {data:"shop",         width: colWidths[5]},
                 {data:"all",          width: colWidths[6]},
-                {data:"sum",          width: colWidths[7]},
-                {data:"oldSum",       width: colWidths[8]},
-                {data:"compSum",      width: colWidths[9]}
+                {data:"prevWeekday",  width: colWidths[7], name:"prevWeekday", className:"gf_col_prevwd"},
+                {data:"sum",          width: colWidths[8]},
+                {data:"oldSum",       width: colWidths[9]},
+                {data:"compSum",      width: colWidths[10]}
             ];
             break;
     }
@@ -448,6 +452,10 @@ function sub210_drawTable(jsonData){
         destroy: true,
         'columns'     :tmpColums,
     });
+    GfTable = table;
+
+    // iPad 縦向きでは、表示の設定でオンにしたときだけ前年同曜日の列を出す
+    com_applyPrevWeekdayColumn(table, SCREEN_210);
 
     // 描画後に幅を再調整
     setTimeout(function(){
@@ -547,7 +555,16 @@ function sub210_getTableOption(){
 
 
 // 初期処理
+
 $(document).ready(function() {
     initFor210();
+    // 表示の設定（github issue #32）。メニューで切り替えたら列の出し方を合わせ直す
+    com_bindPrevWeekdayMenu(SCREEN_210, function() {
+        com_applyPrevWeekdayColumn(GfTable, SCREEN_210);
+    });
+    // 縦横を切り替えたら、前年同曜日の列の出し方を合わせ直す
+    com_watchPortraitTablet(function() {
+        com_applyPrevWeekdayColumn(GfTable, SCREEN_210);
+    });
 });
 

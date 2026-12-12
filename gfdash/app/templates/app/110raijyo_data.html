@@ -34,6 +34,17 @@
                 </div>
                 <button id="tbn_next_month" type="button" class="btn btn-default glyphicon glyphicon-chevron-right" onclick="btnNextMonth()"></button>
               </div>
+              <!-- 表示の設定。テーマ（gentelella）のパネルの道具箱（panel_toolbox）の形にする。
+                   iPad 縦向きのときだけ出す（github issue #32） -->
+              <ul class="nav navbar-right panel_toolbox gf_toolbox gf_portrait_only">
+                <li class="dropdown">
+                  <a href="#" class="dropdown-toggle" data-toggle="dropdown" data-display="static" role="button" aria-expanded="false" title="表示の設定"><i class="fa-solid fa-wrench"></i></a>
+                  <ul class="dropdown-menu dropdown-menu-right" role="menu">
+                    <li><a href="#" id="menu_prev_weekday"><i class="fa-regular fa-square"></i> 前年同曜日の列を表示する</a></li>
+                    <li class="gf_toolbox_note">PC と横向きでは常に表示します</li>
+                  </ul>
+                </li>
+              </ul>
             </div>
             <div class="clearfix"></div>
           </div>
@@ -55,6 +66,7 @@
                     <th colspan="2" class="category-head">スクール</th>
                     <th colspan="3" class="category-head">終日</th>
                     <th rowspan="2">日計</th>
+                    <th rowspan="2" class="gf_col_prevwd" title="364日前（前年の同じ曜日）の日計。参考の値"><span class="gf_nobr">前年</span><span class="gf_nobr">同曜日</span></th>
                     <th colspan="3" class="category-head">集計</th>
                   </tr>
                   <tr class="category">
@@ -72,20 +84,20 @@
                   <tr>
                     <th></th><th>朝</th><th>昼</th><th>日中計</th><th>夜</th>
                     <th id="school1-2">内S</th><th id="school2-2">外S</th><th>スクール</th><th>メンバー</th><th>ビジター</th>
-                    <th>日計</th><th>月累計</th><th>前年計</th><th>前年比</th>
+                    <th>日計</th><th class="gf_col_prevwd"><span class="gf_nobr">前年</span><span class="gf_nobr">同曜日</span></th><th>月累計</th><th>前年計</th><th>前年比</th>
                   </tr>
                   <tr>
                     <td class="table-foothead">合計</td>
                     <td id="morningAll"></td><td id="noonAll"></td><td id="dayAll"></td><td id="nightAll"></td>
                     <td id="internalSchoolAll"></td><td id="otherAll"></td><td id="schoolAll"></td>
                     <td id="memberAll"></td><td id="visitorAll"></td>
-                    <td id="allAll"></td> <td id="sumAll"></td> <td id="oldSumAll"></td> <td id="compSumAll"></td> </tr>
+                    <td id="allAll"></td> <td class="gf_col_prevwd"></td> <td id="sumAll"></td> <td id="oldSumAll"></td> <td id="compSumAll"></td> </tr>
                   <tr>
                     <td class="table-foothead">前年比</td>
                     <td id="morningComp"></td><td id="noonComp"></td><td id="dayComp"></td><td id="nightComp"></td>
                     <td id="internalSchoolComp"></td><td id="otherComp"></td><td id="schoolComp"></td>
                     <td id="memberComp"></td><td id="visitorComp"></td>
-                    <td></td><td></td><td></td><td></td> </tr>
+                    <td></td><td class="gf_col_prevwd"></td><td></td><td></td><td></td> </tr>
                 </tfoot>
               </table>
 

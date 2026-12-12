@@ -37,6 +37,22 @@ function com_toNumber(pText){
     return isNaN(n) ? null : n;
 }
 
+// 数値に桁区切りのカンマを付ける。数値（または数字だけの文字列）でなければそのまま返す。
+// 小数は整数の部分だけに付ける
+function com_formatNumber(pValue){
+    var isNum = (typeof pValue === 'number' && isFinite(pValue))
+        || (typeof pValue === 'string' && /^-?\d+(\.\d+)?$/.test(pValue));
+    if (!isNum) { return pValue; }
+    var parts = String(pValue).split('.');
+    parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return parts.join('.');
+}
+
+// DataTables の columns の render に使う。表示のときだけカンマを付ける
+function com_renderNumber(pData, pType){
+    return pType === 'display' ? com_formatNumber(pData) : pData;
+}
+
 function com_tableDataEditColor(pTarget){
     var $table = $(pTarget || '#datatable_gf');
     // スクロール表示の有無でヘッダ・フッタの複製構造が変わるため、
@@ -728,4 +744,76 @@ function com_renderPrevModeToggle(pSelector, pOnChange) {
         sync(next);
         if (pOnChange) { pOnChange(next); }
     });
+}
+
+
+/* ------------------------------------------------------------------
+   月集計の表（110 / 210）の「前年同曜日」の列（github issue #32）
+
+   その日の 364 日前の値を、日ごとの参考値として出す列。PC と横向きでは
+   常に出す。iPad 縦向きは今の列数で釣り合いが取れているので、表示の設定で
+   オンにしたときだけ出す。設定は画面ごとにブラウザへ覚えさせ、既定はオフ。
+   列は DataTables の columns で name: 'prevWeekday' を付けたものを指す
+   ------------------------------------------------------------------ */
+var COM_PORTRAIT_QUERY = '(min-width: 700px) and (orientation: portrait)';
+var COM_PREV_WEEKDAY_COL_KEY = 'gf_prev_weekday_col_';
+
+// CSS の iPad 縦向きの指定（custom_gf.css）と同じ条件
+function com_isPortraitTablet() {
+    return !!(window.matchMedia && window.matchMedia(COM_PORTRAIT_QUERY).matches);
+}
+
+function com_getPrevWeekdayColumnOn(pScreen) {
+    try {
+        return window.localStorage.getItem(COM_PREV_WEEKDAY_COL_KEY + pScreen) === '1';
+    } catch (e) {
+        return false;
+    }
+}
+
+function com_setPrevWeekdayColumnOn(pScreen, pOn) {
+    try {
+        window.localStorage.setItem(COM_PREV_WEEKDAY_COL_KEY + pScreen, pOn ? '1' : '0');
+    } catch (e) {
+        // 覚えられなくても、この画面の中では切り替わる
+    }
+}
+
+// 列を出すか隠すかを、今の向きと設定に合わせる
+function com_applyPrevWeekdayColumn(pTable, pScreen) {
+    if (!pTable) { return; }
+    var show = !com_isPortraitTablet() || com_getPrevWeekdayColumnOn(pScreen);
+    var col = pTable.column('prevWeekday:name');
+    if (col.visible() !== show) {
+        col.visible(show);
+    }
+    pTable.columns.adjust();
+}
+
+// 表示の設定のメニュー（テーマの panel_toolbox）の「前年同曜日の列を表示する」。
+// 押すたびにオン・オフを切り替えて覚え、pOnChange() を呼ぶ
+function com_bindPrevWeekdayMenu(pScreen, pOnChange) {
+    var $item = $('#menu_prev_weekday');
+    var sync = function() {
+        var on = com_getPrevWeekdayColumnOn(pScreen);
+        $item.find('i').attr('class', on ? 'fa-solid fa-square-check' : 'fa-regular fa-square');
+    };
+    sync();
+    $item.off('click.prevwd').on('click.prevwd', function(e) {
+        e.preventDefault();
+        com_setPrevWeekdayColumnOn(pScreen, !com_getPrevWeekdayColumnOn(pScreen));
+        sync();
+        if (pOnChange) { pOnChange(); }
+    });
+}
+
+// 画面の向きが変わったら pOnChange() を呼ぶ（縦横で列の出し方が変わるため）
+function com_watchPortraitTablet(pOnChange) {
+    if (!window.matchMedia) { return; }
+    var mq = window.matchMedia(COM_PORTRAIT_QUERY);
+    if (mq.addEventListener) {
+        mq.addEventListener('change', pOnChange);
+    } else if (mq.addListener) {
+        mq.addListener(pOnChange);
+    }
 }

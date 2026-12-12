@@ -663,6 +663,13 @@ def sub_fmt(pValue, pSuffix=''):
     return '—' if pValue is None else f'{pValue}{pSuffix}'
 
 
+# 材料の文に書く来場者数の単位。表（| の行）は見出しに単位があるので付けない。
+# 材料で単位を落とすと、モデルはそのまま「期間平均 416」と書き写す（github #52）
+UNIT_PERSON = '人'
+# 客層は来場回数（同じ人の2回の来場は2と数える）なので「回」
+UNIT_VISIT = '回'
+
+
 def sub_day_label(pDay):
     return f"{pDay:%m/%d}({WEEKDAY_JA[pDay.weekday()]})"
 
@@ -688,10 +695,11 @@ def com_render_attendance_block(pData):
             f"{w['name']}{'（締め日まで）' if w['partial'] else ''} "
             f"({w['start']:%m/%d}〜{w['end']:%m/%d}、{w['days']}日・"
             f"土日祝 {w['cur_off']}日（前年 {w['prev_off']}日、{sub_count_diff(w['cur_off'], w['prev_off'])}）) "
-            f"実績 {sub_fmt(w['cur'])} / 1日平均 {sub_fmt(w['cur_avg'])}"
-            f" / 平日平均 {sub_fmt(w['cur_weekday_avg'])} / 土日祝平均 {sub_fmt(w['cur_off_avg'])}"
-            f" / 予測 {sub_fmt(w['forecast'])} / {sub_fmt_pct(w['forecast_pct'])}"
-            f" / 前年 {sub_fmt(w['prev'])} / {sub_fmt_pct(w['pct'])}")
+            f"実績 {sub_fmt(w['cur'], UNIT_PERSON)} / 1日平均 {sub_fmt(w['cur_avg'], UNIT_PERSON)}"
+            f" / 平日平均 {sub_fmt(w['cur_weekday_avg'], UNIT_PERSON)}"
+            f" / 土日祝平均 {sub_fmt(w['cur_off_avg'], UNIT_PERSON)}"
+            f" / 予測 {sub_fmt(w['forecast'], UNIT_PERSON)} / {sub_fmt_pct(w['forecast_pct'])}"
+            f" / 前年 {sub_fmt(w['prev'], UNIT_PERSON)} / {sub_fmt_pct(w['pct'])}")
 
     lines.append('')
     lines.append(f'■ 日の区分ごとの1日平均と時間帯の内訳（当月 / {pym} / 前年比。休業日は除く）')
@@ -706,7 +714,8 @@ def com_render_attendance_block(pData):
             name = f"「{p['name']}」" if p['name'] != p['kind'] else ''
             lines.append(
                 f"{p['kind']}{name} {sub_day_label(p['start'])}〜{sub_day_label(p['end'])} "
-                f"{sub_period_days(p)}: 期間平均 {p['avg']} / 当月の{p['base_label']} {sub_fmt(p['base_avg'])}"
+                f"{sub_period_days(p)}: 期間平均 {sub_fmt(p['avg'], UNIT_PERSON)}"
+                f" / 当月の{p['base_label']} {sub_fmt(p['base_avg'], UNIT_PERSON)}"
                 f" / 差 {sub_fmt_pct(sub_pct(p['avg'], p['base_avg']))}")
     else:
         lines.append('該当なし')
@@ -728,15 +737,17 @@ def com_render_attendance_block(pData):
     marked = [r for r in pData['cur_days'] if r['marks']]
     if marked:
         for r in marked:
-            lines.append(f"{sub_day_label(r['day'])} {'・'.join(r['marks'])} 来場 {r['total']}")
+            lines.append(f"{sub_day_label(r['day'])} {'・'.join(r['marks'])} 来場 {sub_fmt(r['total'], UNIT_PERSON)}")
     else:
         lines.append('該当なし')
 
     s = pData['segments']
     lines.append('')
     lines.append('■ 客層（来場回数）')
-    lines.append(f"当月     メンバー {s['cur']['member']} / ビジター {s['cur']['visitor']}")
-    lines.append(f"{pym} メンバー {s['prev']['member']} / ビジター {s['prev']['visitor']}")
+    lines.append(f"当月     メンバー {sub_fmt(s['cur']['member'], UNIT_VISIT)}"
+                 f" / ビジター {sub_fmt(s['cur']['visitor'], UNIT_VISIT)}")
+    lines.append(f"{pym} メンバー {sub_fmt(s['prev']['member'], UNIT_VISIT)}"
+                 f" / ビジター {sub_fmt(s['prev']['visitor'], UNIT_VISIT)}")
     yoy = ', '.join(f"{t['month']:%m}月 {sub_fmt_pct(t['pct'])}" for t in s['member_yoy'])
     lines.append(f'メンバーの前年同月比: {yoy}')
     return '\n'.join(lines)
@@ -772,7 +783,7 @@ def sub_render_daytype_lines(pLabel, pAvg, pKey):
     prev = pAvg['prev'][pKey]
     parts = []
     for slot, slot_label in SLOT_KEYS:
-        parts.append(f"{slot_label} {sub_fmt(cur[slot])} / {sub_fmt(prev[slot])}"
+        parts.append(f"{slot_label} {sub_fmt(cur[slot], UNIT_PERSON)} / {sub_fmt(prev[slot], UNIT_PERSON)}"
                      f" / {sub_fmt_pct(sub_pct(cur[slot], prev[slot]))}")
     return [f"{pLabel}（当月 {cur['days']}日、前年 {prev['days']}日）", '  ' + '　'.join(parts)]
 
@@ -902,7 +913,7 @@ def sub_outlook_rows(pPre):
             f"{pPre['remaining_days']}日")
     prev_ym = f"{pPre['prev_month']:%Y年%m月}"
     rows = [(f"締め日までの実績（{pPre['start']:%m/%d}〜{pPre['cutoff']:%m/%d}）", pPre['actual'],
-             f"前年の同じ期間 {pPre['prev_same']}（前年比 {sub_yoy_text(pPre['actual'], pPre['prev_same'])}）")]
+             f"前年の同じ期間 {sub_fmt(pPre['prev_same'], UNIT_PERSON)}（前年比 {sub_yoy_text(pPre['actual'], pPre['prev_same'])}）")]
     if pPre['prev_month_total'] is not None:
         rows.append((f'{prev_ym}の月全体', pPre['prev_month_total'], ''))
         if pPre['needed'] == 0:
@@ -910,10 +921,10 @@ def sub_outlook_rows(pPre):
                          f'締め日までで{prev_ym}の月全体に届いている'))
         else:
             rows.append((f'前年並みに必要な残りの来場（{rest}）', pPre['needed'],
-                         f"1日あたり {pPre['needed_per_day']}"))
+                         f"1日あたり {sub_fmt(pPre['needed_per_day'], UNIT_PERSON)}"))
     if pPre['remaining_forecast'] is not None:
         rows.append((f'残りの日数の予測（{rest}）', pPre['remaining_forecast'],
-                     f"1日あたり {pPre['remaining_forecast_per_day']}"))
+                     f"1日あたり {sub_fmt(pPre['remaining_forecast_per_day'], UNIT_PERSON)}"))
         rows.append(('着地見込み（締め日までの実績＋残りの予測）', pPre['landing'],
                      (f"{prev_ym}の月全体と比べて {sub_yoy_text(pPre['landing'], pPre['prev_month_total'])}"
                       if pPre['prev_month_total'] else '')))
@@ -926,7 +937,7 @@ def com_render_outlook_block(pPre):
         return ''
     lines = ['■ 月末の見込み（速報。計算済みの値）']
     for name, value, note in sub_outlook_rows(pPre):
-        lines.append(f"{name}: {value}" + (f"（{note}）" if note else ''))
+        lines.append(f"{name}: {sub_fmt(value, UNIT_PERSON)}" + (f"（{note}）" if note else ''))
     return '\n'.join(lines)
 
 

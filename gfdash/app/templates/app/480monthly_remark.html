@@ -71,6 +71,10 @@
     }
     .gf_ev_warns_ack .gf_ev_ack { border-top-color: #E0E3E6; }
     .gf_ev_ack input { margin-right: 4px; }
+    /* 承知できない指摘（直せば消えるもの）の案内。承知の欄と同じ位置に置く（github #54） */
+    .gf_ev_fix_hint {
+      margin: 6px 0 0 0; padding-top: 6px; border-top: 1px dashed #E0CDB4; color: #7A8794;
+    }
     .gf_ev_body { padding: 10px 12px 4px; }
     /* 数量の書かれていない所見の聞き返し（github #45）。指摘とは色を分ける（直すべき誤りではない） */
     .gf_ev_ask {
@@ -437,6 +441,8 @@
     var gTypeNames = {{ type_names_json|safe }};
     // 根拠の強さ（gitea issue #53）。[[キー, 名前], ...] の並び
     var gConfidenceNames = {{ confidence_names_json|safe }};
+    // 指摘の承知のチェックボックスの文面（github #54）
+    var gAckLabel = {{ ack_label_json|safe }};
     // AIが使えない環境。順序の制御に関わらず解析は押させない
     // デモでは解析の代わりに記録を再生するので押させる（#43）
     var gDemoReplay = {{ is_sample_mode|yesno:"true,false" }};

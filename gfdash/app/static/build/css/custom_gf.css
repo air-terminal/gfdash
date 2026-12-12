@@ -2153,3 +2153,216 @@ body.modal-open .modal-backdrop {
     color: #9AA5B1;
     font-size: 11px;
 }
+
+
+/* =========================================================
+   27. DataTables の表が枠から左右にはみ出す件（github issue #27）
+   DataTables は表を .row の中の .col-12 に入れる。.row にはテーマ（BS3）の
+   左右 -10px の余白が付く一方、BS3 には col-12 が無いので打ち消す内側の余白が
+   付かない。そのため表が枠から左右に 10px ずつはみ出していた（110〜330 の表）
+   ========================================================= */
+.dt-container > .row {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+
+/* =========================================================
+   28. 月集計の表（110 / 210）の「前年同曜日」の列（github issue #32）
+   364 日前の値を参考として出す列。実績の数字と見分けられるよう薄い色にする。
+   iPad 縦向きでは表示の設定でオンにしたときだけ出す（custom_com.js の
+   com_applyPrevWeekdayColumn）。設定のスパナは iPad 縦向きのときだけ出す
+   ========================================================= */
+/* テーマの「td span { line-height: 28px }」が効くと行が高くなるので、セルに合わせる */
+.gf_prev_wd {
+    color: #9AA5B1;
+    line-height: inherit;
+}
+/* 見出しは 5 文字あるので、狭いときは折り返してよい。切るのは「前年／同曜日」の間だけ */
+.gf_custom .table th.gf_col_prevwd {
+    white-space: normal;
+}
+.gf_col_prevwd .gf_nobr {
+    white-space: nowrap;
+}
+
+.gf_portrait_only {
+    display: none !important;
+}
+@media (min-width: 700px) and (orientation: portrait) {
+    .gf_portrait_only {
+        display: inline-block !important;
+    }
+}
+
+/* 表示の設定（テーマの panel_toolbox のスパナ）。見出しは flex で並ぶので、
+   テーマの float と最小幅を外して、月の選択の右に置く */
+.gf_dashboard_header_flex .gf_toolbox {
+    float: none;
+    min-width: 0;
+    margin: 0 0 0 4px;
+    align-self: center;
+}
+/* 色と形はテーマのまま。iPad で指が届くよう、押せる範囲だけ広げる */
+.gf_toolbox > li > a {
+    display: block;
+    padding: 8px 10px;
+}
+/* メニューはスパナの右端にそろえる。位置の自動計算（Popper）は使わない（data-display="static"）。
+   使うと左端にそろい、iPad mini の幅で画面の右からはみ出していた */
+.gf_toolbox > li.dropdown {
+    position: relative;
+}
+/* 右寄せの絶対配置は文字の幅まで広がらないことがあるので、幅は中身に合わせて決める */
+.gf_toolbox .dropdown-menu {
+    right: 0;
+    left: auto;
+    width: max-content;
+}
+.gf_toolbox .dropdown-menu > li > a {
+    padding: 8px 16px;
+    color: #5A738E;
+}
+.gf_toolbox .dropdown-menu > li > a > i {
+    width: 1.2em;
+    color: #1ABB9C;
+}
+.gf_toolbox .gf_toolbox_note {
+    padding: 2px 16px 6px 38px;
+    font-size: 11px;
+    color: #9AA5B1;
+    white-space: nowrap;
+}
+
+
+/* =========================================================
+   29. 来場者数・売上の表（110〜225）の iPad 縦向き（github issue #27）
+   横スクロールさせず、全列を画面の幅に収める。幅 700〜767px（iPad mini）には
+   スマホ向けの指定（横スクロール・紺の見出し・日付列の固定）が掛かるので、
+   ここで打ち消す。各画面の表の枠（.gf_table_scroll_container_*）の中だけに効かせる
+   ========================================================= */
+@media (min-width: 700px) and (orientation: portrait) {
+    .gf_table_scroll_container,
+    .gf_table_scroll_container_115,
+    .gf_table_scroll_container_120,
+    .gf_table_scroll_container_125,
+    .gf_table_scroll_container_210,
+    .gf_table_scroll_container_215,
+    .gf_table_scroll_container_220,
+    .gf_table_scroll_container_225 {
+        overflow: visible !important;
+        padding-bottom: 0 !important;
+    }
+    .gf_table_scroll_container #datatable_gf,
+    .gf_table_scroll_container_115 #datatable_gf,
+    .gf_table_scroll_container_120 #datatable_gf,
+    .gf_table_scroll_container_125 #datatable_gf,
+    .gf_table_scroll_container_210 #datatable_gf,
+    .gf_table_scroll_container_215 #datatable_gf,
+    .gf_table_scroll_container_220 #datatable_gf,
+    .gf_table_scroll_container_225 #datatable_gf {
+        width: 100% !important;
+        min-width: 0 !important;
+    }
+    .gf_table_scroll_container #datatable_gf td,
+    .gf_table_scroll_container_115 #datatable_gf td,
+    .gf_table_scroll_container_120 #datatable_gf td,
+    .gf_table_scroll_container_125 #datatable_gf td,
+    .gf_table_scroll_container_210 #datatable_gf td,
+    .gf_table_scroll_container_215 #datatable_gf td,
+    .gf_table_scroll_container_220 #datatable_gf td,
+    .gf_table_scroll_container_225 #datatable_gf td {
+        font-size: 12px !important;
+        padding: 5px 2px !important;
+        white-space: nowrap !important;
+    }
+    /* 合計の欄の左端の見出し（合計・前年計など）も見出しと同じに詰める。
+       115 は左端が「月」の狭い列で、そのままでは「前年計」が収まらない */
+    .gf_table_scroll_container #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_115 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_120 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_125 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_210 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_215 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_220 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_225 #datatable_gf tfoot tr td:first-child {
+        font-size: 11px !important;
+        letter-spacing: -0.1em;
+        padding: 5px 1px !important;
+    }
+    /* 見出しは「メンバー」などの 4 文字が列の幅に収まるよう、小さく詰める */
+    .gf_table_scroll_container #datatable_gf th,
+    .gf_table_scroll_container_115 #datatable_gf th,
+    .gf_table_scroll_container_120 #datatable_gf th,
+    .gf_table_scroll_container_125 #datatable_gf th,
+    .gf_table_scroll_container_210 #datatable_gf th,
+    .gf_table_scroll_container_215 #datatable_gf th,
+    .gf_table_scroll_container_220 #datatable_gf th,
+    .gf_table_scroll_container_225 #datatable_gf th {
+        font-size: 11px !important;
+        letter-spacing: -0.1em;
+        padding: 4px 1px !important;
+        white-space: nowrap !important;
+    }
+    .gf_table_scroll_container #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_115 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_120 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_125 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_210 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_215 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_220 #datatable_gf th.gf_col_prevwd,
+    .gf_table_scroll_container_225 #datatable_gf th.gf_col_prevwd {
+        white-space: normal !important;
+    }
+    /* スマホ向けの紺の見出しと、日付列の固定を戻す。スマホ向けの指定は
+       「thead tr:first-child th:first-child」と詳しく書かれているので、それより詳しく書く */
+    .gf_table_scroll_container #datatable_gf thead tr th,
+    .gf_table_scroll_container_115 #datatable_gf thead tr th,
+    .gf_table_scroll_container_120 #datatable_gf thead tr th,
+    .gf_table_scroll_container_125 #datatable_gf thead tr th,
+    .gf_table_scroll_container_210 #datatable_gf thead tr th,
+    .gf_table_scroll_container_215 #datatable_gf thead tr th,
+    .gf_table_scroll_container_220 #datatable_gf thead tr th,
+    .gf_table_scroll_container_225 #datatable_gf thead tr th,
+    .gf_table_scroll_container #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_115 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_120 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_125 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_210 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_215 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_220 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_225 #datatable_gf thead tr:first-child th:first-child {
+        background: transparent !important;
+        color: inherit !important;
+    }
+    .gf_table_scroll_container #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_115 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_120 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_125 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_210 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_215 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_220 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container_225 #datatable_gf thead tr:first-child th:first-child,
+    .gf_table_scroll_container #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_115 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_120 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_125 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_210 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_215 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_220 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container_225 #datatable_gf tbody tr td:first-child,
+    .gf_table_scroll_container #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_115 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_120 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_125 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_210 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_215 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_220 #datatable_gf tfoot tr td:first-child,
+    .gf_table_scroll_container_225 #datatable_gf tfoot tr td:first-child {
+        position: static !important;
+        box-shadow: none !important;
+        min-width: 0 !important;
+        width: auto !important;
+        background: transparent !important;
+    }
+}

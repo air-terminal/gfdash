@@ -1,6 +1,5 @@
 from django.shortcuts import render
 from django.http import HttpResponse
-from django.core.exceptions import ObjectDoesNotExist
 from datetime import datetime, timedelta, timezone, date
 from dateutil.relativedelta import relativedelta
 
@@ -12,6 +11,9 @@ from ..models import Tz201DeptReport
 
 from ..utils.com_utils import com_format_day
 from ..utils.com_utils import com_get_data_period
+from ..utils.com_utils import com_prev_weekday_range
+from ..utils.com_utils import com_prev_weekday_cell
+from ..utils.com_utils import com_prev_year_days
 
 import json
 import calendar
@@ -99,132 +101,41 @@ def get_uriage(dictParam):
     tmpAllKaihi = 0
     tmpAllBukatu = 0
 
-    #今年のデータ
-    tb120 = Tb120Report.objects.all().filter(business_day__range=[dictParam['from'], dictParam['to']]).order_by('business_day')
-    tmpBusinessDay = dictParam['from']
+    #前年同曜日（364日前）の日ごとの売上。表の参考の欄に出す（github issue #32）
+    prevWdFrom, prevWdTo = com_prev_weekday_range(dictParam['from'], dictParam['to'])
+    prevWdValues = {}
+    for prev120 in Tb120Report.objects.filter(business_day__range=[prevWdFrom, prevWdTo]):
+        prevWdValues[prev120.business_day] = (prev120.aridaka or 0) + (prev120.shukkin or 0)
+
+    #行は月の1日から末日まで1日ずつ作る。売上は休業日に行が無いため、実績の行を
+    #たどって行を作ると、休業日の日付がずれたり前年の休業日の行が抜けたりする（github issue #57）
+    #  - 最後の実績の日まで: 実績のある日は実績の行、無い日は 0 の行
+    #  - 最後の実績の日より後: 空欄の行（前年計だけ進める）
+    #  - 今年の実績が1件も無い月は、表を空にする（110 と同じ）
+    #前年の日は com_prev_year_days で当てる（うるう年の扱い。github issue #55）
+    tb120Map = {rec.business_day: rec for rec in
+                Tb120Report.objects.filter(business_day__range=[dictParam['from'], dictParam['to']])}
+    lastDataDay = max(tb120Map) if tb120Map else None
+
+    #最後の実績の日より後の行の前年計に使う、前年同月の日ごとの売上
+    oldSumMap = {}
+    for rec in Tb120Report.objects.filter(business_day__range=[oldYearParam['from'], oldYearParam['to']]):
+        oldSumMap[rec.business_day] = (rec.aridaka or 0) + (rec.shukkin or 0)
 
     i = 0
-    tmpDayNum = 0
-
-    for tmpTb120 in tb120:
-
-        tmpDayNum += 1
-        #データの日付が飛んでいる場合の処理
-        tmpDay = int(format(tmpTb120.business_day,"%d"))
-        if tmpDayNum < tmpDay:
-            tmpAddDay = 1
-            for j in range(tmpDayNum, tmpDay):
-                tmpNewDay = tmpBusinessDay + timedelta(days=tmpAddDay)
-                #曜日番号の設定
-                tmpDayIndex = sub210_get_dayIndex(tmpNewDay)
-
-                #前年データの取得
-                tmpOldDay = tmpNewDay + relativedelta(years=-1)
-                tmpOldUriage = sub210_get_oldTb120(tmpOldUriage, tmpOldDay)
-                tmpOldSum = tmpOldUriage['sum']
-
-                #空データレコードの出力
-                tableCtx.update({i: {'business_day':weekdayEditStart[tmpDayIndex] + format(tmpNewDay,"%m/%d") + weekdayName[tmpDayIndex] + weekdayEditEnd[tmpDayIndex],
-                             'aridaka':0,
-                             'nyukin':0,
-                             'kaihi':0,
-                             'bukatu':0,
-                             'shukkin':0,
-                             'range':0,
-                             'school':0,
-                             'shop':0,
-                             'sagaku':0,
-                             'ken':0,
-                             'line':0,
-                             'all':0,
-                             'sum':'{:,}'.format(tmpAllSum),
-                             'oldSum':'{:,}'.format(tmpOldSum),
-                             'compSum':'{:,}'.format(tmpAllSum - tmpOldSum),
-                             'tmp':''
-                             }})
-                i += 1
-
-                tmpAddDay += 1
-            tmpDayNum = tmpDay
-
-        tmpBusinessDay = tmpTb120.business_day
+    tmpNewDay = dictParam['from']
+    while lastDataDay and tmpNewDay <= dictParam['to']:
 
         #曜日番号の設定
-        tmpDayIndex = sub210_get_dayIndex(tmpBusinessDay)
+        tmpDayIndex = sub210_get_dayIndex(tmpNewDay)
+        editBusinessDay = weekdayEditStart[tmpDayIndex] + format(tmpNewDay,"%m/%d") + weekdayName[tmpDayIndex] + weekdayEditEnd[tmpDayIndex]
 
-        #詳細情報の取得
-        tmpShousai = sub210_get_shousai(tmpBusinessDay)
+        if tmpNewDay > lastDataDay:
+            #最後の実績の日より後。合計欄の前年は今年と同じ期間で比べるので、行の前年計だけ進める
+            for tmpOldDay in com_prev_year_days(tmpNewDay):
+                tmpOldSum += oldSumMap.get(tmpOldDay, 0)
 
-        tmpAridaka = tmpTb120.aridaka or 0
-        tmpNyukin = (tmpTb120.nyukin or 0)- tmpShousai['kaihi'] - tmpShousai['bukatu']
-        tmpShukkin = tmpTb120.shukkin or 0
-        tmpSagaku = tmpTb120.sagaku or 0
-        tmpKen = tmpTb120.ken or 0
-        tmpSchool = tmpTb120.school or 0
-        tmpShop = tmpTb120.shop or 0
-        tmpAll = (tmpAridaka + tmpShukkin)
-
-        tmpOldDay = tmpBusinessDay + relativedelta(years=-1)
-        tmpOldUriage = sub210_get_oldTb120(tmpOldUriage, tmpOldDay)
-        tmpOldSum = tmpOldUriage['sum']
-
-        tmpAllAridaka += tmpAridaka
-        tmpAllNyukin += tmpNyukin
-        tmpAllShukkin += tmpShukkin
-        tmpAllSagaku += tmpSagaku
-        tmpAllKen += tmpKen
-        tmpAllLine += tmpShousai['line']
-        tmpAllSchool += tmpSchool
-        tmpAllShop += tmpShop
-        tmpAllSum += tmpAll
-        tmpAllKaihi += tmpShousai['kaihi']
-        tmpAllBukatu += tmpShousai['bukatu']
-
-        tableCtx.update({i: {'business_day':weekdayEditStart[tmpDayIndex] + format(tmpBusinessDay,"%m/%d") + weekdayName[tmpDayIndex] + weekdayEditEnd[tmpDayIndex],
-                             'aridaka':'{:,}'.format(tmpAridaka),
-                             'nyukin':'{:,}'.format(tmpNyukin),
-                             'kaihi':'{:,}'.format(tmpShousai['kaihi']),
-                             'bukatu':'{:,}'.format(tmpShousai['bukatu']),
-                             'shukkin':'{:,}'.format(tmpShukkin),
-                             'range':'{:,}'.format(tmpAll - tmpSchool - tmpShop),
-                             'school':'{:,}'.format(tmpSchool),
-                             'shop':'{:,}'.format(tmpShop),
-                             'sagaku':'{:,}'.format(tmpSagaku),
-                             'ken':'{:,}'.format(tmpKen),
-                             'line':'{:,}'.format(tmpShousai['line']),
-                             'all':'{:,}'.format(tmpAll),
-                             'sum':'{:,}'.format(tmpAllSum),
-                             'oldSum':'{:,}'.format(tmpOldSum),
-                             'compSum':'{:,}'.format(tmpAllSum - tmpOldSum),
-                             'tmp':''
-                             }})
-        i += 1
-
-    oldTb120 = Tb120Report.objects.all().filter(business_day__range=[oldYearParam['from'], oldYearParam['to']]).order_by('business_day')
-    if i <= oldTb120.count():
-        tmpOldDay = tmpBusinessDay + relativedelta(years=-1) + relativedelta(days=1)
-        oldTb120 = Tb120Report.objects.all().filter(business_day__range=[tmpOldDay, oldYearParam['to']]).order_by('business_day')
-        for tmpOldTb120 in oldTb120:
-            tmpChkDay = format(tmpOldTb120.business_day,"%m/%d") 
-            if not tmpChkDay == "02/29":
-                tmpDayIndex = (tmpOldTb120.business_day + relativedelta(years=1)).weekday()
-                editBusinessDay = format(tmpOldTb120.business_day,"%#m/%#d")
-
-                tmpDay = tmpOldTb120.business_day + relativedelta(years=1)
-                try:
-                    tmpTa220 = Ta220Memo.objects.get(business_day=tmpDay)
-                    if tmpTa220.holiday_flg:
-                        tmpDayIndex = 7
-                except ObjectDoesNotExist:
-                    pass
-            else:
-                editBusinessDay = ''
-
-            tmpOldAridaka = tmpOldTb120.aridaka or 0
-            tmpOldShukkin = tmpOldTb120.shukkin or 0
-            tmpOldSum += (tmpOldAridaka + tmpOldShukkin)
-
-            tableCtx.update({i: {'business_day':weekdayEditStart[tmpDayIndex] + format(tmpOldTb120.business_day,"%m/%d") + weekdayName[tmpDayIndex] + weekdayEditEnd[tmpDayIndex],
+            tableCtx.update({i: {'business_day':editBusinessDay,
                                  'aridaka':'',
                                  'nyukin':'',
                                  'kaihi':'',
@@ -237,12 +148,88 @@ def get_uriage(dictParam):
                                  'ken':'',
                                  'line':'',
                                  'all':'',
+                                 'prevWeekday':com_prev_weekday_cell(tmpNewDay, prevWdValues, '{:,}'),
                                  'sum':'',
                                  'oldSum':'{:,}'.format(tmpOldSum),
                                  'compSum':'{:,}'.format(tmpAllSum - tmpOldSum),
                                  'tmp':''
                                  }})
-            i += 1
+
+        else:
+            #前年データの取得
+            for tmpOldDay in com_prev_year_days(tmpNewDay):
+                tmpOldUriage = sub210_get_oldTb120(tmpOldUriage, tmpOldDay)
+            tmpOldSum = tmpOldUriage['sum']
+
+            tmpTb120 = tb120Map.get(tmpNewDay)
+            if tmpTb120 is None:
+                #実績の無い日（休業日）は 0 の行
+                tableCtx.update({i: {'business_day':editBusinessDay,
+                             'aridaka':0,
+                             'nyukin':0,
+                             'kaihi':0,
+                             'bukatu':0,
+                             'shukkin':0,
+                             'range':0,
+                             'school':0,
+                             'shop':0,
+                             'sagaku':0,
+                             'ken':0,
+                             'line':0,
+                             'all':0,
+                             'prevWeekday':com_prev_weekday_cell(tmpNewDay, prevWdValues, '{:,}'),
+                             'sum':'{:,}'.format(tmpAllSum),
+                             'oldSum':'{:,}'.format(tmpOldSum),
+                             'compSum':'{:,}'.format(tmpAllSum - tmpOldSum),
+                             'tmp':''
+                             }})
+
+            else:
+                #詳細情報の取得
+                tmpShousai = sub210_get_shousai(tmpNewDay)
+
+                tmpAridaka = tmpTb120.aridaka or 0
+                tmpNyukin = (tmpTb120.nyukin or 0)- tmpShousai['kaihi'] - tmpShousai['bukatu']
+                tmpShukkin = tmpTb120.shukkin or 0
+                tmpSagaku = tmpTb120.sagaku or 0
+                tmpKen = tmpTb120.ken or 0
+                tmpSchool = tmpTb120.school or 0
+                tmpShop = tmpTb120.shop or 0
+                tmpAll = (tmpAridaka + tmpShukkin)
+
+                tmpAllAridaka += tmpAridaka
+                tmpAllNyukin += tmpNyukin
+                tmpAllShukkin += tmpShukkin
+                tmpAllSagaku += tmpSagaku
+                tmpAllKen += tmpKen
+                tmpAllLine += tmpShousai['line']
+                tmpAllSchool += tmpSchool
+                tmpAllShop += tmpShop
+                tmpAllSum += tmpAll
+                tmpAllKaihi += tmpShousai['kaihi']
+                tmpAllBukatu += tmpShousai['bukatu']
+
+                tableCtx.update({i: {'business_day':editBusinessDay,
+                                     'aridaka':'{:,}'.format(tmpAridaka),
+                                     'nyukin':'{:,}'.format(tmpNyukin),
+                                     'kaihi':'{:,}'.format(tmpShousai['kaihi']),
+                                     'bukatu':'{:,}'.format(tmpShousai['bukatu']),
+                                     'shukkin':'{:,}'.format(tmpShukkin),
+                                     'range':'{:,}'.format(tmpAll - tmpSchool - tmpShop),
+                                     'school':'{:,}'.format(tmpSchool),
+                                     'shop':'{:,}'.format(tmpShop),
+                                     'sagaku':'{:,}'.format(tmpSagaku),
+                                     'ken':'{:,}'.format(tmpKen),
+                                     'line':'{:,}'.format(tmpShousai['line']),
+                                     'all':'{:,}'.format(tmpAll),
+                                     'prevWeekday':com_prev_weekday_cell(tmpNewDay, prevWdValues, '{:,}'),
+                                     'sum':'{:,}'.format(tmpAllSum),
+                                     'oldSum':'{:,}'.format(tmpOldSum),
+                                     'compSum':'{:,}'.format(tmpAllSum - tmpOldSum),
+                                     'tmp':''
+                                     }})
+        i += 1
+        tmpNewDay += timedelta(days=1)
 
     sumCtx.update({'aridaka':'{:,}'.format(tmpAllAridaka),
                     'nyukin':'{:,}'.format(tmpAllNyukin),

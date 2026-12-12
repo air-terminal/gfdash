@@ -11,6 +11,7 @@ from app.utils.com_ai_run import com_fail_ai_run
 from app.utils.com_ai_run import com_save_report_history
 from app.utils.com_ai_run import com_track_ai_run
 from app.utils.com_ai_run import com_update_ai_run
+from app.utils.com_text_check import com_find_foreign_text, com_foreign_text_message
 from app.utils.com_llm import (
     THINK_EFFORTS, LlmUnavailable, com_finish_label, com_get_llm_client, com_think_effort,
 )
@@ -31,7 +32,8 @@ from app.utils.report_engines import (
 #         エンジンの追加（多段版など）は構造を変えないので、以降は 1.x で足す
 # v1.1.0: エンジンが返す前置き(preface)をレポートの冒頭に、備考(note)を実行の記録に
 #         置く。月の途中で作ったレビューの「速報」の断りに使う（github #47）
-SCRIPT_VERSION = "v1.1.0"
+# v1.2.0: 本文に日本語以外の文字・語が混ざったら、ログと実行の記録の備考で知らせる（github #50）
+SCRIPT_VERSION = "v1.2.0"
 
 # 段の出力を tz312 に残すときの report_cls。最終レポートの 'review' と
 # 一意制約の中で衝突しないよう、接頭辞で区別する
@@ -351,6 +353,13 @@ class Command(BaseCommand):
                 ))
                 return
 
+            # 日本語以外の文字・語の混入（github #50）。直しはせず、ログと実行の記録で知らせる。
+            # 作り直しはしない。思考なしで作り直すと、かえって混入が増えることがあるため
+            foreign = com_find_foreign_text(report_text)
+            if foreign:
+                self.stdout.write(f"\n⚠️ {com_foreign_text_message(foreign)}\n", ending='')
+                self.stdout.flush()
+
             # 速報の断り（github #47）。LLM には書かせず、コードが冒頭に置く。
             # 期間を書き違えると、速報であること自体が読み違えられる
             if context.get('preface'):
@@ -405,6 +414,8 @@ class Command(BaseCommand):
                 # 後で探せるようにメモに残す（github #40・#41）
                 for warning in stats.get('warnings') or []:
                     note_parts.append(f'警告: {warning}')
+                if foreign:
+                    note_parts.append(f'警告: {com_foreign_text_message(foreign, False)}')
                 if any(note_parts[1:]):
                     com_update_ai_run(run, note=' / '.join(p for p in note_parts if p))
 

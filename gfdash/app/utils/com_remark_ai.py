@@ -12,6 +12,7 @@ AIの役割は「自然言語 → 構造化データの変換」に限る。予�
 
 import json
 import re
+import sys
 
 from django.conf import settings
 
@@ -284,6 +285,19 @@ def com_parse_remark_with_ai(pRemarkText, pTargetMonth, pModel=None, pTimeout=No
         result = client.generate(prompt, model, num_ctx, timeout, False, False)
     except Exception as e:
         raise RemarkParseError(f'{client.name} の呼び出しに失敗しました: {e}')
+
+    # 解析の応答は、後始末（係数を外す・休業を記録に回す）で書き換わる。後から
+    # 「AIが何を返したか」を確かめられるよう、ログを有効にしているときは生のまま残す
+    # （github #53。残っておらず、係数が誰によって入ったか分からなかった）
+    if getattr(settings, 'OLLAMA_LOG_PROMPT', False):
+        sys.stdout.write(
+            '\n[REMARK PARSE RESPONSE] ======================================\n'
+            f'TARGET YM: {pTargetMonth} / ENGINE: {client.name} / MODEL: {model}'
+            f' / PROMPT: {PARSE_PROMPT_VERSION}\n'
+            '--------------------------------------------------\n'
+            f'{result.text}\n'
+            '==================================================\n')
+        sys.stdout.flush()
 
     raw_events = sub_drop_guessed_factors(
         sub_closure_factor_to_note(sub_extract_events(result.text), pRemarkText), pRemarkText)

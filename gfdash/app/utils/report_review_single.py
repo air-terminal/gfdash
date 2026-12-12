@@ -29,7 +29,9 @@ ENGINE_NAME = 'single'
 # v1.1.0: 月の途中で作ると「速報」にする（github #47）。当月・前年・予測・天候を
 #         締め日までの同じ日付の範囲で集計し、月末の見込みを渡して、月全体の結論を
 #         書かせない。月末までそろった月の材料と指示は変わらない
-PROMPT_VERSION = 'v1.1.0'
+# v1.2.0: 共通の前置きに「数値には単位を付けてください」を足した（github #52）。
+#         速報の月末の見込みの材料にも、来場者数の単位（人）を付けた
+PROMPT_VERSION = 'v1.2.0'
 
 
 def com_build_context(pMode, pBaseMonth, pCustomText):

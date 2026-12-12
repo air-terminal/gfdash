@@ -863,6 +863,11 @@ function sub480_renderEvents(pEvents, pGrounding, pOpenStates, pAsks) {
                              $(this).closest('.gf_ev_card').data('ack', false);
                              sub480_groundingLater();
                          });
+    // 名前も指摘の対象（日本語以外の文字・語の混入。github #50）。値ではないので、
+    // 承知は外さない
+    $list.on('change.grd', '.rmk_name', function() {
+        sub480_groundingLater();
+    });
     $list.on('input.grd', '.rmk_pct', function() {
         $(this).closest('.gf_ev_card').data('ack', false);
         sub480_groundingLater();
@@ -1006,8 +1011,11 @@ function sub480_bindAsk($pList) {
 function sub480_setCardWarnings($pCard, pFinding) {
     var messages = (pFinding && pFinding.messages) || [];
     var has = (messages.length > 0);
+    // 承知できる指摘か（github #54）。直せば消える指摘（文字の混入など）だけのカードには
+    // チェックボックスを出さず、承知済みとしても扱わない。直すまで要確認のまま残す
+    var ackable = has && (pFinding.ackable === undefined || !!pFinding.ackable);
     // 承知の状態はカード側を正とする。押した直後はまだサーバへ届いていない
-    var ack = !!$pCard.data('ack');
+    var ack = ackable && !!$pCard.data('ack');
     var html = '';
 
     for (var i = 0; i < messages.length; i++) {
@@ -1017,11 +1025,15 @@ function sub480_setCardWarnings($pCard, pFinding) {
 
     // 承知の操作は指摘と同じ枠に置く。指摘を読んだ流れで押せる位置にないと、
     // 何に対する確認なのか分からなくなる
-    if (has) {
+    // 文面はどの指摘にも当てはまる言い方にする（github #54）。何を承知するかは、
+    // すぐ上の指摘の文が説明する
+    if (ackable) {
         html += '<label class="gf_ev_ack">'
               + '<input type="checkbox" class="rmk_ack"' + (ack ? ' checked' : '') + '> '
-              + '内容を確認した（所見に根拠は無いが、この見立てでよい）'
+              + sub480_escape(gAckLabel)
               + '</label>';
+    } else if (has) {
+        html += '<div class="gf_ev_fix_hint">直すと指摘は消えます。</div>';
     }
 
     // 要確認になったカードは開く。畳んだままだと指摘を見落とす。

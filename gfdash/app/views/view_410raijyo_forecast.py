@@ -11,6 +11,7 @@ from ..models import Ta215Attnd, Ta220Memo, Tz301AttendanceForecast, Tz302LlmAna
 from ..models import Tz305MonthlyRemark, Tz310AiRun, Tz312ReportHistory
 import re
 from ..utils.com_remark import EVENT_TYPE_NAMES, com_get_remark, com_load_events
+from ..utils.com_text_check import com_find_foreign_text, com_foreign_text_message
 
 def post410_main(request):
     from django.http import QueryDict
@@ -74,6 +75,13 @@ def post410_main(request):
     ret['reportForecast1m'] = report_forecast.report_text if report_forecast else "選択された月のAI予測レポートはまだ生成されていません。"
     ret['reportReview'] = report_review.report_text if report_review else "選択された月のレビューレポートはまだ生成されていません。"
     ret['hasReview'] = bool(report_review)
+
+    # 本文に日本語以外の文字・語が混ざっていれば、レポートの上で知らせる（github #50）。
+    # 表示のたびに本文を検査する。記録に頼らないので、過去のレポートにも効く
+    ret['reportForeign'] = {
+        'forecast_1m': sub410_foreign_message(report_forecast.report_text if report_forecast else ''),
+        'review': sub410_foreign_message(report_review.report_text if report_review else ''),
+    }
 
     # 同じ月・同じ種類のレポートの履歴（モデルごとに見比べる。github issue #28）。
     # 文章は選ばれたときに1本ずつ取りに来る（report_run）。ここでは見出しだけ返す
@@ -165,7 +173,14 @@ def sub410_get_report_run(pDic):
         run_id=run_id, target_month=month, report_cls=cls).first()
     if row is None:
         return {'success': False}
-    return {'success': True, 'runId': run_id, 'reportText': row.report_text}
+    return {'success': True, 'runId': run_id, 'reportText': row.report_text,
+            'foreign': sub410_foreign_message(row.report_text)}
+
+
+def sub410_foreign_message(pText):
+    """本文に紛れた日本語以外の文字・語の知らせ。無ければ空（github #50）"""
+    findings = com_find_foreign_text(pText)
+    return com_foreign_text_message(findings) if findings else ''
 
 
 # 410 で見る月次レポートの種類（画面のタブの順）

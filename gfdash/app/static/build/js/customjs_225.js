@@ -72,22 +72,22 @@ function sub225_postView(initParam){
                             $.each(val, function(key2, val2) {
                                 switch(key2){
                                     case 'aridaka':
-                                        $("#txt02").text(val2);
+                                        $("#txt02").text(com_formatNumber(val2));
                                         break;
                                     case 'shukkin':
-                                        $("#txt03").text(val2);
+                                        $("#txt03").text(com_formatNumber(val2));
                                         break;
                                     case 'sum':
-                                        $("#txt04").text(val2);
+                                        $("#txt04").text(com_formatNumber(val2));
                                         break;
                                     case 'bukatu':
-                                        $("#txt111").text(val2);
+                                        $("#txt111").text(com_formatNumber(val2));
                                         break;
                                     case 'kaihi':
-                                        $("#txt112").text(val2);
+                                        $("#txt112").text(com_formatNumber(val2));
                                         break;
                                     case 'nyukin':
-                                        $("#txt113").text(val2);
+                                        $("#txt113").text(com_formatNumber(val2));
                                         break;
                                 }
                             });                        
@@ -96,22 +96,22 @@ function sub225_postView(initParam){
                             $.each(val, function(key2, val2) {
                                 switch(key2){
                                     case 'aridaka':
-                                        $("#txt02").text(val2);
+                                        $("#txt02").text(com_formatNumber(val2));
                                         break;
                                     case 'shukkin':
-                                        $("#txt03").text(val2);
+                                        $("#txt03").text(com_formatNumber(val2));
                                         break;
                                     case 'sum':
-                                        $("#txt04").text(val2);
+                                        $("#txt04").text(com_formatNumber(val2));
                                         break;
                                     case 'sagaku':
-                                        $("#txt111").text(val2);
+                                        $("#txt111").text(com_formatNumber(val2));
                                         break;
                                     case 'ken':
-                                        $("#txt112").text(val2);
+                                        $("#txt112").text(com_formatNumber(val2));
                                         break;
                                     case 'line':
-                                        $("#txt113").text(val2);
+                                        $("#txt113").text(com_formatNumber(val2));
                                         break;
                                 }
                             });                                                    
@@ -120,22 +120,22 @@ function sub225_postView(initParam){
                             $.each(val, function(key2, val2) {
                                 switch(key2){
                                     case 'aridaka':
-                                        $("#txt02").text(val2);
+                                        $("#txt02").text(com_formatNumber(val2));
                                         break;
                                     case 'shukkin':
-                                        $("#txt03").text(val2);
+                                        $("#txt03").text(com_formatNumber(val2));
                                         break;
                                     case 'sum':
-                                        $("#txt04").text(val2);
+                                        $("#txt04").text(com_formatNumber(val2));
                                         break;
                                     case 'range':
-                                        $("#txt111").text(val2);
+                                        $("#txt111").text(com_formatNumber(val2));
                                         break;
                                     case 'school':
-                                        $("#txt112").text(val2);
+                                        $("#txt112").text(com_formatNumber(val2));
                                         break;
                                     case 'shop':
-                                        $("#txt113").text(val2);
+                                        $("#txt113").text(com_formatNumber(val2));
                                         break;
                                 }
                             });                                                    
@@ -371,6 +371,11 @@ function sub225_drawTable(jsonData){
             ];
             break;
     }
+
+    // 金額に桁区切りのカンマを付ける（左端の年月の列を除く）
+    tmpColums.forEach(function(pCol, pIdx) {
+        if (pIdx > 0) { pCol.render = com_renderNumber; }
+    });
 
     var table=$('#datatable_gf').DataTable({
         'data'        :jsonData,
